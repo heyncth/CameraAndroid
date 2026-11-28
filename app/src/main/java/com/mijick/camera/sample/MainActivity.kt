@@ -1,6 +1,5 @@
 package com.mijick.camera.sample
 
-import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
@@ -8,23 +7,9 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.mijick.camera.core.CameraFlashMode
 import com.mijick.camera.core.CameraOutputType
 import com.mijick.camera.core.CameraResolution
@@ -109,25 +94,8 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            Box(modifier = Modifier.fillMaxSize()) {
-                MCamera(config = config)
-                // Demo-only entry into the dual-photo screen.
-                Text(
-                    text = "Dual",
-                    color = Color(0xFFF1EFEF),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 16.dp, top = 52.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xCC050505))
-                        .clickable {
-                            startActivity(Intent(this@MainActivity, DualPhotoActivity::class.java))
-                        }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                )
-            }
+            // Dual Photo is a mode of this camera now, not a separate screen.
+            MCamera(config = config)
         }
     }
 
