@@ -1,7 +1,7 @@
 # MijickCamera (Android)
 
 Android port of the iOS **Camera** Swift package: a Compose camera screen with photo/video
-capture, an in-camera gallery, and a dual-photo (front + back) flow.
+capture, an in-camera gallery, and a dual-photo (front + back) mode alongside Photo and Video.
 
 ## Demo
 
@@ -68,7 +68,7 @@ The library declares **no** permissions in its own manifest — that is the host
 ## Docs
 
 - `docs/gallery.md` — gallery contract, sources, permissions.
-- `docs/dual_photo.md` — dual capture capability detection and layouts.
+- `docs/dual_photo.md` — dual capture as the third camera mode, capability detection, AUTO/MANUAL.
 - `docs/mode_selector_and_zoom.md` — mode row and lens-backed zoom presets.
 - `docs/flip_while_recording.md` — persistent recording across a lens flip.
 

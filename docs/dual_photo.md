@@ -2,7 +2,13 @@
 
 > Single source of truth for the Dual Photo feature (front + back camera captured together).
 > Audience: AI/Engineer implementing the entire feature from this spec.
-> Created: 26/11/2026.
+> Created: 26/11/2026. Last revised: 28/11/2026.
+
+> **Implementation status (28/11/2026).** Dual Photo shipped as the camera's third output mode, not
+> as a standalone screen. §1–§3, §8 and §12 reflect that. Sections §4–§7 and §9–§11 still describe
+> the original, larger design and are kept for reference: the review screen, the Split layout,
+> original-image saving, the delta/partial flow and the MediaStore writer were **not** built. Where
+> they disagree with §3, §3 wins.
 
 ## Tags used throughout this document
 
@@ -23,12 +29,12 @@
 
 ### 1.1 Description
 
-Dual Photo lets the user capture with the front and back cameras in a single experience: one Shutter tap produces 2 originals + 1 combined image.
+Dual Photo is the camera's third output mode (Photo · Video · Dual). It captures with the front and back cameras in a single experience: one Shutter sequence produces 1 combined image.
 
 ### 1.2 Objectives
 
-- [MUST] One Shutter tap → 2 images (front + back).
-- [MUST] Save both originals and 1 combined image.
+- [MUST] One Shutter sequence → 1 combined image (front + back composed).
+- [MUST] Save only the combined image; the two originals are transient.
 - [MUST] Consistent UX across all devices — the capture mechanism changes with hardware, the UI flow does not.
 - [SHOULD] Minimize the time delta between the two cameras; show the delta when it exceeds the threshold.
 
@@ -68,19 +74,21 @@ Dual Photo lets the user capture with the front and back cameras in a single exp
 |---|---|---|
 | FR-001 | Show Main + Secondary previews at the same time | `[MUST]` |
 | FR-002 | One Shutter tap → capture both cameras | `[MUST]` |
-| FR-003 | Save 2 separate original images | `[MUST]` |
-| FR-004 | Create and save 1 combined image | `[MUST]` |
+| FR-003 |~~Save 2 separate original images~~ — superseded by FR-004 (decision 28/11/2026) | `[MUST]` |
+| FR-004 | Create and save exactly 1 combined image | `[MUST]` |
 | FR-005 | Support PiP layout | `[MUST]` |
-| FR-006 | Support Split Screen layout | `[MUST]` |
+| FR-006 |~~Support Split Screen layout~~ — removed; PiP is the only arrangement | — |
 | FR-007 | Check device capability before entering Dual mode | `[MUST]` |
 | FR-008 | Fallback: sequential capture when concurrent is unavailable | `[MUST]` |
 | FR-009 | Show an "unsupported" screen when both tiers fail | `[MUST]` |
-| FR-010 | Review screen with Originals / Combined / Edit tabs | `[MUST]` |
-| FR-011 | Save to MediaStore + Share sheet | `[MUST]` |
+| FR-010 |~~Review screen with Originals / Combined / Edit tabs~~ — removed; no review step, the combined image is handed straight to `MCameraConfig.onImageCaptured` | — |
+| FR-011 | Deliver the combined image to the host app (it decides how to save / share) | `[MUST]` |
 | FR-012 | Record the timestamp delta, warn when it exceeds the threshold | `[SHOULD]` |
 | FR-013 | Draggable / resizable PiP | `[OPTIONAL]` — P1 |
-| FR-014 | Swap Main/Secondary by tap | `[OPTIONAL]` — P1 |
+| FR-014 | Swap Main/Secondary by tap (concurrent tier only) | `[MUST]` |
 | FR-015 | Independent exposure / flash / zoom | `[OPTIONAL]` — P1 |
+| FR-016 | AUTO / MANUAL capture-mode switch in the top bar (Dual only) | `[MUST]` |
+| FR-017 | Dual is reached from the mode row, not from a separate screen or entry point | `[MUST]` |
 
 ### 2.2 Non-functional Requirements
 
@@ -99,9 +107,9 @@ Dual Photo lets the user capture with the front and back cameras in a single exp
 - Unsupported screen (tier fail)
 - PiP + Split layout
 - 1-Shutter dual capture
-- Save 2 originals + 1 combined
+- 1 combined image, delivered through `onImageCaptured`
 - Capability detection + analytics logging
-- Basic gallery / review
+- Dual as the third mode of the main camera screen
 
 ### 2.4 Out of Scope
 
@@ -125,7 +133,12 @@ Dual Photo lets the user capture with the front and back cameras in a single exp
 
 ### 3.1 Entry Point
 
-App launch → tap "Start Camera" → no sign-in required before the camera appears.
+The mode row above the shutter: **Photo · Video · Dual**. Selecting Dual keeps the user on the same
+camera screen — there is no separate activity, screen or demo entry point.
+
+Entering Dual releases the single-camera CameraX session (`CameraManager.cancel()`) before the dual
+session binds, because one provider can only run one set of use cases. Leaving Dual releases the
+dual session and re-binds the single camera. `MCamera` owns this hand-off.
 
 ### 3.2 Permission Flow
 
@@ -142,50 +155,62 @@ Start Camera
 
 ### 3.3 Main Camera Screen
 
+The chrome is the camera chrome, not a dual-specific one: `CameraTopBar` / `CameraBottomBar` are
+shared with `DefaultCameraScreen` through `ui/components/CameraChrome.kt`.
+
 | Position | Component |
 |---|---|
-| Top | Close, Flash, Settings |
-| Main area | Back camera preview |
-| Floating area | Front camera PiP (top-right corner) |
-| Bottom | Layout selector, Shutter, Gallery |
-| Optional | Swap, Zoom |
+| Top bar, leading | AUTO / MANUAL capture-mode pill (Dual only) |
+| Top bar, trailing | Light (hidden in Dual), Grid, Mirror, Flash |
+| Main area | Main camera preview (back by default) |
+| Floating area | Front camera PiP, draggable, snaps to a corner |
+| Bottom | Mode row (Photo · Video · Dual), Shutter, camera switch |
+
+Hidden in Dual: zoom presets and the gallery button (documented limitations, §12.3).
 
 Interactions:
-- Tap PiP → swap Main/Secondary
-- Pinch PiP → resize `[OPTIONAL P1]`
-- Tap Layout → choose PiP/Split
-- Tap Shutter → dual capture
+- Tap Shutter → dual capture (§3.5)
+- Drag PiP → the panel snaps to the nearest corner; the corner is reused by the composed image
+- Tap the camera-switch button → swap Main/PiP (concurrent tier only)
+- Tap AUTO / MANUAL → one tap for both frames, or one tap per frame
+- Tap Photo / Video → leave Dual mode
 
-### 3.4 Layout Options
+### 3.4 Layout
 
-| Layout | Description | MVP |
-|---|---|---|
-| PiP | Main scene + floating selfie | `[MUST]` |
-| Split 50:50 | Two horizontal halves | `[MUST]` |
-| Split 70:30 | One side is the focus | `[SHOULD]` |
-| Top/Bottom | For portrait content | `[OPTIONAL]` |
-| Circle PiP | Vlog style | `[OPTIONAL]` |
-| Full-screen | Single camera | `[OPTIONAL]` |
+PiP is the only arrangement. There is no layout chooser, so the viewfinder and the composed image can
+never disagree about the framing: both call `DualGeometry.pipRect` with their own frame size, and the
+PiP width / margin are fractions of that frame.
+
+Swap (FR-014) exchanges which camera fills the main panel and which one fills the PiP.
 
 ### 3.5 Capture & Review Flow
 
+AUTO — one tap captures both cameras:
+
 ```
 Shutter
-  → state: CAPTURING (shutter disabled)
-  → state: PROCESSING
-  → both OK        → state: DONE → Review
-  → 1 OK, 1 fail   → state: PARTIAL → Review + banner "only 1 image saved"
-  → both fail      → state: FAILED  → toast + stay on camera screen
+  → state: CAPTURING (preview stays visible under a scrim)
+  → decode + compose
+  → both OK   → `onImageCaptured(combined)` → state: READY
+  → any fail  → state: READY + inline "Couldn’t capture. Try again."
 ```
 
-Review screen — 3 tabs: **Originals** · **Combined** · **Edit**.
-Actions: Retake · Save Originals · Save Combined · Save All · Share.
+MANUAL — one tap per frame, the app alternates the capture target:
 
-[MUST] Do not default to saving only Combined. Always allow choosing the 2 originals.
+```
+Tap 1 → CAPTURING(1/2) → first frame held → READY (awaiting second, hint shown)
+Tap 2 → CAPTURING(2/2) → compose with the held frame → onImageCaptured(combined) → READY
+```
+
+There is no review screen and no partial save: either a complete combined image is delivered or the
+session returns to READY with a failure message. Switching AUTO/MANUAL drops a held frame.
 
 ### 3.6 UI States
 
-`loading` · `permission_required` · `capability_checking` · `ready` · `capturing` · `processing` · `partial_success` · `error` · `unsupported`
+`Preparing` · `Ready` · `Capturing(step, total)` · `Unsupported` · `PermissionDenied`
+
+`Ready` carries everything the chrome renders: tier, PiP corner, which panel is front, capture mode,
+`awaitingSecond`, `captureFailed`, grid / flash / mirror state.
 
 ---
 
@@ -539,17 +564,18 @@ Default: inset ~28% of the width, top-right corner, radius 24dp `[SHOULD]` — t
 
 ### 8.1 Original Images
 
-`[MUST]` Save both, marking the pair as belonging to the same shot (via metadata / collection id).
+Not persisted. Both frames are decoded downsampled (`COMPOSE_MAX_LONG_EDGE = 2048`), composed, and
+recycled. The temporary JPEGs in `cacheDir/dual_capture` are deleted as soon as they are decoded.
 
 ### 8.2 Combined Image
 
-`[MUST]` Save independently; do not replace the originals.
+`[MUST]` One image per shutter sequence, handed to `MCameraConfig.onImageCaptured` — the same path as
+a single photo. Ownership transfers to the receiver; the library never recycles it.
 
 ### 8.3 File Format & Naming
 
-```
-dual_{timestamp}_{front|back|combined}.jpg
-```
+Decided by the host app. The demo saves `capture_<timestamp>.jpg` (JPEG, quality 95) into its
+`captures/` directory and then refreshes the in-camera gallery, exactly as for a single photo.
 
 ### 8.4 Metadata
 
@@ -596,13 +622,14 @@ dual_{timestamp}_{front|back|combined}.jpg
 | ID | Scenario | Steps | Expected | Pass |
 |---|---|---|---|---|
 | TC-001 | Dual preview tier 1 | Open the app on a supported device → see 2 previews | 2 live previews, 60fps | 100% |
-| TC-002 | 1 shutter → 2 images | Tap Shutter | 2 originals + 1 combined | 100% |
+| TC-002 | 1 shutter → 1 combined image | Tap Shutter | One combined image delivered to `onImageCaptured`, no originals kept | 100% |
 | TC-003 | Fallback tier 2 | Open the app on a device WITHOUT concurrent support | 2 previews, sequential capture, same UX | 100% |
 | TC-004 | Unsupported | Open the app on a device with only 1 camera / sequential failure | Unsupported screen with the exact copy | 100% |
-| TC-005 | Partial failure | Block 1 camera (call/another camera app) | Keep the OK image + banner | 100% |
+| TC-005 | One frame fails | Block 1 camera (call/another camera app) | Nothing delivered, back to READY with "Couldn’t capture. Try again." | 100% |
 | TC-006 | Rapid shutter | Tap 10 times in a row | 1 capture session, no crash | 100% |
 | TC-007 | 20 consecutive captures | Loop capture 20× | 0 crash, 0 OOM | 100% |
-| TC-008 | Layout switch | Switch PiP ↔ Split before capture | Combined image matches the layout | 100% |
+| TC-008 | PiP drag + swap | Drag the PiP, then swap, then capture | Combined image uses the dragged corner and the swapped panel order | 100% |
+| TC-011 | AUTO / MANUAL | Toggle the pill, capture in both | AUTO: 1 tap per shot. MANUAL: 2 taps, alternating camera | 100% |
 | TC-009 | Delta recording | Read tier 2 timestamps | Delta recorded + logged | 100% |
 | TC-010 | Permission deny | Deny CAMERA | Settings guidance, no crash | 100% |
 
@@ -678,10 +705,9 @@ Phase 2 → 3 → 5 (capability first, sequentially). Phase 6 in parallel with 5
 ### 11.3 Definition of Done
 
 - [ ] Front + back previews visible simultaneously on a supported device
-- [ ] 2 images captured with 1 Shutter
-- [ ] Both originals saved
-- [ ] PiP combined image created
-- [ ] Both image timestamps recorded and displayed
+- [ ] Both frames captured with 1 Shutter (AUTO) or 2 taps (MANUAL)
+- [ ] 1 PiP combined image created and delivered through `onImageCaptured`
+- [ ] The two originals are recycled, never persisted
 - [ ] Sequential fallback works on devices without concurrent support
 - [ ] Unsupported screen shown correctly when both tiers fail
 - [ ] Tested on ≥ 5 models from ≥ 3 OEMs
@@ -695,12 +721,12 @@ Phase 2 → 3 → 5 (capability first, sequentially). Phase 6 in parallel with 5
 
 | Question | Status |
 |---|---|
-| Default layout: PiP or Split? | `[DECISION PENDING]` — suggest PiP |
-| Format JPEG or HEIF? | `[DECISION PENDING]` |
-| Delta warning threshold? | `[DECISION PENDING]` — suggest 300ms |
-| Min SDK: 30 or lower (fallback guess)? | `[DECISION PENDING]` |
-| Compose or Views? | `[DECISION PENDING]` |
-| Timeout per camera? | `[DECISION PENDING]` — suggest 3000ms |
+| Default layout | Decided 28/11/2026 — PiP only, no layout chooser |
+| Format JPEG or HEIF? | `[DECISION PENDING]` — the host app decides |
+| Delta warning threshold? | Removed with the delta/partial flow |
+| Min SDK | Decided — 24; concurrent tier gated at API 30 |
+| Compose or Views? | Decided — Jetpack Compose |
+| Timeout per camera? | Decided — 3000ms (tier 1, per camera), 5000ms (tier 2, includes the camera switch) |
 
 ### 12.2 Unverified Assumptions
 
@@ -717,6 +743,12 @@ Phase 2 → 3 → 5 (capability first, sequentially). Phase 6 in parallel with 5
 - Concurrent preview may be capped at 720p/1440p even when captures are higher quality
 - No published device model database — must be measured
 - Tier 3 (burst+flip) and Tier 4 (manual capture) are **removed from scope**
+- Zoom presets and the gallery button are hidden while Dual is active: the single-camera session is
+  unbound, so neither the lens rebind nor the gallery's cancel/setup pair would work
+- Swap needs two live previews, so it is shown only on the concurrent tier; the sequential tier keeps
+  the back camera on the main panel and can only place the selfie in the PiP area
+- Sequential tier before the second manual tap: the PiP is a placeholder, the front camera is not open
+- Torch/light is not offered in Dual
 
 ### 12.4 Future Improvements
 

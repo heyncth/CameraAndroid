@@ -12,8 +12,11 @@ Tag legend: `[MUST]` mandatory · `[SHOULD]` recommended · `[OPTIONAL]` optiona
 ### 1.1 Description
 
 The camera screen gets the two controls the platform camera app shows above the shutter: a
-horizontal mode row (Photo / Video) and a zoom preset row (`0.5x … 5x`). Presets below `1x` are
+horizontal mode row (Photo / Video / Dual) and a zoom preset row (`0.5x … 5x`). Presets below `1x` are
 real lens switches; everything above `1x` is a digital ratio on the lens already bound.
+
+The mode row and the zoom row come from `ui/components/CameraChrome.kt` (`CameraBottomBar`), which is
+shared with the dual screen, so the row looks and behaves identically in every mode.
 
 ### 1.2 Objectives
 
@@ -27,7 +30,7 @@ real lens switches; everything above `1x` is a digital ratio on the lens already
 
 | In scope | Out of scope |
 |---|---|
-| Mode row for the two outputs the library supports (Photo, Video) | Portrait / Night / Pro modes (no CameraX equivalent here) |
+| Mode row for the three outputs the library supports (Photo, Video, Dual) | Portrait / Night / Pro modes (no CameraX equivalent here) |
 | Lens-based zoom presets + digital stops | Optical-quality tuning, HDR per lens |
 | Fine zoom slider via long-press | Per-lens exposure / focus settings UI |
 | Lens switch during still preview | Lens switch during an active recording (stays digital) |
@@ -39,6 +42,7 @@ real lens switches; everything above `1x` is a digital ratio on the lens already
 | FR-001 | The mode row is horizontally scrollable and the selected mode is centred. | `[MUST]` |
 | FR-002 | Selected mode is white, inactive modes gray. | `[MUST]` |
 | FR-003 | Tapping a mode switches output type through `CameraManager.setOutputType`. | `[MUST]` |
+| FR-003a | `DUAL` is the third mode: it keeps the user on the same screen, and `MCamera` hands the session to `DualPhotoManager`. | `[MUST]` |
 | FR-004 | The zoom row lists `1x`, `2x`, `3x`, `5x` plus a `0.5x`-style preset only when a wider lens exists. | `[MUST]` |
 | FR-005 | Presets are capped at 5x (`CameraClamps.MAX_ZOOM`) and by the device `maxZoomRatio`. | `[MUST]` |
 | FR-006 | Tapping a preset applies that absolute factor, rebinding the lens when the factor belongs to another lens. | `[MUST]` |
@@ -48,6 +52,7 @@ real lens switches; everything above `1x` is a digital ratio on the lens already
 | FR-010 | Zoom stays digital (no rebind) while recording. | `[MUST]` |
 | FR-011 | Switching camera position resets zoom to `1x` and rebuilds presets for that position. | `[MUST]` |
 | FR-012 | Rows are hidden while the session is not running; the mode row is hidden while recording. | `[MUST]` |
+| FR-013 | The zoom row is hidden in `DUAL` (the single-camera session is unbound in that mode). | `[MUST]` |
 
 ## 3. Technical Design
 
@@ -58,7 +63,9 @@ real lens switches; everything above `1x` is a digital ratio on the lens already
 | `manager/CameraSelectors` | `forPosition(position, lensId)` pins a selector to one `cameraId`; `Lens` model |
 | `manager/CameraManager` | Lens enumeration, `setZoomFactor`, preset refresh |
 | `ui/components/CameraControls.kt` | `MijickModeSelector`, `MijickZoomControl` |
-| `ui/screens/DefaultCameraScreen` | Places both rows above the shutter |
+| `ui/components/CameraChrome.kt` | `CameraTopBar` / `CameraBottomBar` + `CameraChromeModel`, shared by the single and dual screens |
+| `ui/screens/DefaultCameraScreen` | Projects the manager into `CameraChromeModel` |
+| `dual/ui/DualPhotoScreen` | Projects the dual state into the same `CameraChromeModel` |
 
 Lens enumeration runs once per session from `ProcessCameraProvider.availableCameraInfos`:
 `Camera2CameraInfo.cameraId` + `LENS_INFO_AVAILABLE_FOCAL_LENGTHS`, grouped by
@@ -108,3 +115,5 @@ render correctly on a real device with the expected presets.
   with this build on hardware.
 - `[PENDING]` Whether to add more real modes (e.g. a `VIDEO`-only "slow motion" entry) once the
   library supports them.
+- `[UNVERIFIED]` The mode row's three-item cycle (Photo → Video → Dual → Photo) is unit tested, but
+  the row has not been exercised on a device since Dual was added.
