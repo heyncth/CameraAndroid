@@ -1,6 +1,6 @@
 package com.mijick.camera.core
 
-enum class CameraOutputType { PHOTO, VIDEO }
+enum class CameraOutputType { PHOTO, VIDEO, DUAL }
 
 enum class CameraPosition { BACK, FRONT }
 

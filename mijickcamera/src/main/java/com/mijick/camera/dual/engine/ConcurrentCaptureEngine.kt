@@ -2,6 +2,7 @@ package com.mijick.camera.dual.engine
 
 import android.content.Context
 import android.view.Surface
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ConcurrentCamera
 import androidx.camera.core.ImageCapture
@@ -9,6 +10,7 @@ import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.lifecycle.LifecycleOwner
+import com.mijick.camera.core.CameraFlashMode
 import com.mijick.camera.core.CameraPosition
 import com.mijick.camera.manager.CameraSelectors
 import com.mijick.camera.manager.ResolutionSelectors
@@ -24,7 +26,8 @@ import java.util.concurrent.Executor
  * two use cases per camera. The shared-group composition mode is deliberately not used: it is
  * documented for preview and recording, and it has no still-capture output.
  *
- * Nothing is unbound between the two captures, so the shutter never blanks the preview.
+ * Nothing is unbound between the two captures, so the shutter never blanks the preview. Manual mode
+ * only chooses which `ImageCapture` fires, so both taps stay on the same live binding.
  */
 internal class ConcurrentCaptureEngine(
     private val provider: ProcessCameraProvider,
@@ -44,6 +47,11 @@ internal class ConcurrentCaptureEngine(
     private var frontPreview: Preview? = null
     private var frontCapture: ImageCapture? = null
 
+    /** Back camera handle, kept for the flash-unit query only. */
+    private var backCamera: Camera? = null
+
+    private var flashMode: CameraFlashMode = CameraFlashMode.OFF
+
     private var backTimestampSource: TimestampSource = TimestampSource.UNKNOWN
     private var frontTimestampSource: TimestampSource = TimestampSource.UNKNOWN
 
@@ -52,6 +60,9 @@ internal class ConcurrentCaptureEngine(
 
     private val framesDir: File
         get() = File(context.cacheDir, FRAMES_DIRECTORY).apply { mkdirs() }
+
+    override val hasFlash: Boolean
+        get() = backCamera?.cameraInfo?.hasFlashUnit() == true
 
     override suspend fun bind(): Boolean {
         runCatching { provider.unbindAll() }
@@ -68,6 +79,7 @@ internal class ConcurrentCaptureEngine(
             .setResolutionSelector(ResolutionSelectors.tier1ImageResolutionSelector())
             .setTargetRotation(rotation)
             .build()
+            .also { it.flashMode = flashMode.toImageCaptureFlashMode() }
         val frontCapture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setResolutionSelector(ResolutionSelectors.tier1ImageResolutionSelector())
@@ -78,7 +90,7 @@ internal class ConcurrentCaptureEngine(
         backTimestampSource = readTimestampSource(context, backId)
         frontTimestampSource = readTimestampSource(context, frontId)
 
-        val bound = runCatching {
+        val concurrent = runCatching {
             provider.bindToLifecycle(
                 listOf(
                     ConcurrentCamera.SingleCameraConfig(
@@ -99,9 +111,9 @@ internal class ConcurrentCaptureEngine(
                     ),
                 ),
             )
-        }
+        }.getOrNull()
 
-        if (bound.isFailure) {
+        if (concurrent == null) {
             runCatching { provider.unbindAll() }
             return false
         }
@@ -110,6 +122,11 @@ internal class ConcurrentCaptureEngine(
         this.backCapture = backCapture
         this.frontPreview = frontPreview
         this.frontCapture = frontCapture
+        // The returned cameras follow the config order, so index 0 is the back camera.
+        this.backCamera = concurrent.cameras.firstOrNull()
+            ?: concurrent.cameras.firstOrNull { camera ->
+                camera.cameraInfo.lensFacing == CameraSelector.LENS_FACING_BACK
+            }
         attachPreviews(mainSurface, secondarySurface)
         return true
     }
@@ -119,6 +136,11 @@ internal class ConcurrentCaptureEngine(
         secondarySurface = secondary
         backPreview?.setSurfaceProvider(main)
         frontPreview?.setSurfaceProvider(secondary)
+    }
+
+    override fun setFlashMode(mode: CameraFlashMode) {
+        flashMode = mode
+        runCatching { backCapture?.flashMode = mode.toImageCaptureFlashMode() }
     }
 
     override suspend fun capture(onStep: (Int) -> Unit): DualCaptureOutcome = coroutineScope {
@@ -156,6 +178,25 @@ internal class ConcurrentCaptureEngine(
         )
     }
 
+    override suspend fun captureLens(position: CameraPosition): CapturedFrame? =
+        when (position) {
+            CameraPosition.BACK -> backCapture?.captureJpeg(
+                executor = executor,
+                lensFacing = CameraSelector.LENS_FACING_BACK,
+                timestampSource = backTimestampSource,
+                timeoutMs = TIER1_TIMEOUT_MS,
+                directory = framesDir,
+            )
+
+            CameraPosition.FRONT -> frontCapture?.captureJpeg(
+                executor = executor,
+                lensFacing = CameraSelector.LENS_FACING_FRONT,
+                timestampSource = frontTimestampSource,
+                timeoutMs = TIER1_TIMEOUT_MS,
+                directory = framesDir,
+            )
+        }
+
     override fun updateTargetRotation(surfaceRotation: Int) {
         rotation = surfaceRotation
         backCapture?.targetRotation = surfaceRotation
@@ -168,6 +209,7 @@ internal class ConcurrentCaptureEngine(
         backCapture = null
         frontPreview = null
         frontCapture = null
+        backCamera = null
     }
 
     private companion object {

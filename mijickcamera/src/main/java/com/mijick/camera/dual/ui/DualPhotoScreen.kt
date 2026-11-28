@@ -3,14 +3,17 @@ package com.mijick.camera.dual.ui
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,9 +26,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,8 +35,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -44,40 +47,53 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mijick.camera.R
+import com.mijick.camera.core.CameraFlashMode
+import com.mijick.camera.core.CameraOutputType
+import com.mijick.camera.core.DeviceOrientation
+import com.mijick.camera.core.next
+import com.mijick.camera.dual.DualCaptureMode
 import com.mijick.camera.dual.DualGeometry
 import com.mijick.camera.dual.DualPhotoManager
 import com.mijick.camera.dual.DualUiState
 import com.mijick.camera.dual.PanelRect
 import com.mijick.camera.dual.PipCorner
 import com.mijick.camera.dual.engine.DualTier
+import com.mijick.camera.manager.CameraManager
 import com.mijick.camera.theme.LocalMijickColors
-import com.mijick.camera.ui.components.MijickCaptureButton
-import com.mijick.camera.ui.components.MijickCloseButton
-import kotlinx.coroutines.launch
+import com.mijick.camera.ui.components.CameraBarVisibility
+import com.mijick.camera.ui.components.CameraBottomBar
+import com.mijick.camera.ui.components.CameraChromeModel
+import com.mijick.camera.ui.components.CameraTopBar
+import com.mijick.camera.ui.components.GridOverlay
 import kotlin.math.roundToInt
 
 /**
- * Full dual-photo experience (`docs/dual_photo.md` §3): full-bleed back preview, a draggable selfie
- * PiP that snaps to corners, and one shutter that captures both frames plus the combined image.
+ * Dual Photo as the camera's third output mode (`docs/dual_photo.md` §3).
  *
- * There is no layout chooser any more: the only arrangement is the PiP, so the preview and the
- * composed file can never disagree about the framing.
+ * The screen reuses [CameraTopBar] / [CameraBottomBar], so Photo, Video and Dual share one chrome.
+ * Dual only swaps the viewfinder for a full-bleed preview with a draggable selfie PiP, and adds the
+ * AUTO/MANUAL pill to the top bar.
+ *
+ * One shutter press produces one combined [android.graphics.Bitmap] on
+ * [DualPhotoManager.captures]; there is no review step, [com.mijick.camera.ui.MCamera] forwards it
+ * through `MCameraConfig.onImageCaptured` exactly like a single photo.
  */
 @Composable
 fun DualPhotoScreen(
     manager: DualPhotoManager,
+    cameraManager: CameraManager,
     closeAction: () -> Unit,
     onRetryPermission: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by manager.state.collectAsStateWithLifecycle()
+    val cameraState by cameraManager.attributes.collectAsStateWithLifecycle()
     val colors = LocalMijickColors.current
-    val scope = rememberCoroutineScope()
-
-    var saving by remember { mutableStateOf(false) }
-    var saveMessage by remember { mutableStateOf<String?>(null) }
-    val savedTemplate = stringResource(R.string.mijick_dual_saved)
-    val saveFailed = stringResource(R.string.mijick_dual_save_failed)
+    val iconAngle = if (cameraManager.isOrientationLocked) {
+        cameraState.deviceOrientation.angleDegrees
+    } else {
+        0f
+    }
 
     Box(
         modifier = modifier
@@ -89,199 +105,192 @@ fun DualPhotoScreen(
                 CircularProgressIndicator(color = colors.backgroundInverted)
             }
 
-            is DualUiState.Unsupported -> BlockedState(
+            DualUiState.Unsupported -> BlockedState(
                 title = stringResource(R.string.mijick_dual_unsupported_title),
                 body = stringResource(R.string.mijick_dual_unsupported_body),
-                onRetry = {
-                    saveMessage = null
-                    manager.retry()
-                },
+                onRetry = { manager.retry() },
                 onBack = closeAction,
             )
 
             DualUiState.PermissionDenied -> BlockedState(
                 title = stringResource(R.string.mijick_camera_error_enable_camera_access),
                 body = stringResource(R.string.mijick_camera_error_camera_description),
-                onRetry = {
-                    saveMessage = null
-                    onRetryPermission()
-                },
+                onRetry = onRetryPermission,
                 onBack = closeAction,
             )
 
-            is DualUiState.Ready -> CameraState(
+            is DualUiState.Ready -> DualCamera(
                 manager = manager,
+                cameraManager = cameraManager,
                 state = current,
-                closeAction = closeAction,
+                deviceOrientation = cameraState.deviceOrientation,
+                iconAngle = iconAngle,
+                progress = null,
             )
 
             is DualUiState.Capturing -> {
-                manager.readySnapshot()?.let { ready ->
-                    CameraState(manager = manager, state = ready, closeAction = closeAction)
-                }
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Color(0x66000000)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                // Keep the live preview on screen while the shutter runs: the chrome and the framing
+                // must not flicker between the two frames of a manual sequence.
+                val snapshot = manager.readySnapshot()
+                if (snapshot == null) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = colors.backgroundInverted)
-                        Text(
-                            text = stringResource(
-                                R.string.mijick_dual_capturing,
-                                current.step,
-                                current.total,
-                            ),
-                            color = colors.backgroundInverted,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(top = 16.dp),
-                        )
                     }
+                } else {
+                    DualCamera(
+                        manager = manager,
+                        cameraManager = cameraManager,
+                        state = snapshot,
+                        deviceOrientation = cameraState.deviceOrientation,
+                        iconAngle = iconAngle,
+                        progress = current.step to current.total,
+                    )
                 }
             }
-
-            is DualUiState.Review -> DualReviewScreen(
-                result = current.result,
-                saving = saving,
-                message = saveMessage,
-                onRetake = {
-                    saveMessage = null
-                    manager.discard()
-                },
-                onClose = closeAction,
-                onSaveAll = {
-                    if (!saving) {
-                        saving = true
-                        scope.launch {
-                            val result = manager.saveAll(current.result)
-                            saving = false
-                            saveMessage = result.fold(
-                                onSuccess = { String.format(savedTemplate, it.size) },
-                                onFailure = { saveFailed },
-                            )
-                        }
-                    }
-                },
-            )
         }
     }
 }
 
-// ---------------------------------------------------------------- camera state
+// ------------------------------------------------------------------- camera
 
 @Composable
-private fun CameraState(
+private fun DualCamera(
     manager: DualPhotoManager,
+    cameraManager: CameraManager,
     state: DualUiState.Ready,
-    closeAction: () -> Unit,
+    deviceOrientation: DeviceOrientation,
+    iconAngle: Float,
+    progress: Pair<Int, Int>?,
 ) {
     val colors = LocalMijickColors.current
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-        ) {
-            MijickCloseButton(
-                icon = painterResource(R.drawable.mijick_icon_cancel),
-                contentDescription = stringResource(R.string.mijick_dual_close),
-                tint = colors.backgroundInverted,
-                onClick = closeAction,
-            )
-            Text(
-                text = stringResource(R.string.mijick_dual_title),
-                color = colors.backgroundInverted,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+    // A capture in flight owns the shutter; every other control is hidden until it completes.
+    val idle = progress == null
+    val isPortrait = deviceOrientation == DeviceOrientation.PORTRAIT ||
+        deviceOrientation == DeviceOrientation.PORTRAIT_UPSIDE_DOWN
+    val viewfinderAspect = if (isPortrait) 3f / 4f else 4f / 3f
 
-        // The preview needs the whole area so the PiP can be dragged into any corner.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(horizontal = 8.dp),
-        ) {
-            CameraPreviewPanel(
-                manager = manager,
-                tier = state.tier,
-                corner = state.pipCorner,
-                onCornerChange = manager::setPipCorner,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+    val chrome = CameraChromeModel(
+        outputType = CameraOutputType.DUAL,
+        deviceOrientation = deviceOrientation,
+        isSessionRunning = idle,
+        isGridVisible = state.gridVisible,
+        flashMode = state.flashMode,
+        isFlashAvailable = state.hasFlash,
+        isMirrored = state.mirrorSelfie,
+        canMirror = true,
+        // No torch and no zoom on the dual session: the back capture is not the bound camera the
+        // single-camera controls act on.
+        hasLight = false,
+        zoomPresets = emptyList(),
+        zoomFactor = 1f,
+    )
+    val leading: (@Composable () -> Unit)? = if (idle) {
+        { DualCaptureModePill(mode = state.captureMode, onSelect = manager::setCaptureMode) }
+    } else {
+        null
+    }
+    val visibility = CameraBarVisibility(
+        capture = true,
+        zoom = false,
+        modes = true,
+        // Gallery hides itself while Dual is active; the single camera session is unbound here.
+        gallery = false,
+        // Swapping needs two live previews: the sequential tier only ever has one.
+        flip = state.tier == DualTier.CONCURRENT,
+        flash = true,
+        light = false,
+        grid = true,
+        mirror = true,
+    )
 
-        if (state.captureFailed) {
-            Text(
-                text = stringResource(R.string.mijick_dual_capture_failed),
-                color = colors.backgroundYellow,
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center,
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            CameraTopBar(
+                model = chrome,
+                iconAngle = iconAngle,
+                visibility = visibility,
+                onLight = {},
+                onGrid = { manager.setGridVisible(!state.gridVisible) },
+                onMirror = { manager.setMirrorSelfie(!state.mirrorSelfie) },
+                onFlash = { manager.setFlashMode(state.flashMode.next()) },
+                modifier = Modifier.fillMaxWidth(),
+                leading = leading,
+            )
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 4.dp),
-            )
+                    .weight(1f),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .aspectRatio(
+                            ratio = viewfinderAspect,
+                            matchHeightConstraintsFirst = !isPortrait,
+                        )
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.backgroundSecondary),
+                ) {
+                    PreviewPanel(manager = manager, state = state)
+                    CaptureProgress(progress = progress)
+                    StatusHint(state = state, modifier = Modifier.align(Alignment.BottomCenter))
+                }
+            }
         }
 
-        // Only the sequential tier swaps cameras between the two frames.
-        if (state.tier == DualTier.SEQUENTIAL) {
-            Text(
-                text = stringResource(R.string.mijick_dual_sequential_hint),
-                color = colors.textTertiary,
-                fontSize = 11.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 4.dp),
-            )
-        }
-
-        Box(
+        CameraBottomBar(
+            model = chrome,
+            iconAngle = iconAngle,
+            visibility = visibility,
+            // Photo and Video leave Dual; MCamera re-binds the single session for them.
+            onSelectMode = { mode ->
+                if (mode != CameraOutputType.DUAL) cameraManager.setOutputType(mode)
+            },
+            onCapture = { manager.capture() },
+            onFlip = { manager.swapCameras() },
+            onZoom = {},
+            galleryAvailable = false,
+            galleryThumbnail = null,
+            onGalleryClick = {},
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            MijickCaptureButton(
-                isRecording = false,
-                accentColor = colors.backgroundInverted,
-                ringColor = colors.backgroundInverted,
-                onClick = { manager.capture() },
-            )
-        }
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        )
     }
 }
 
-// -------------------------------------------------------------------- preview
+// ------------------------------------------------------------------ preview
 
 @Composable
-private fun CameraPreviewPanel(
+private fun PreviewPanel(
     manager: DualPhotoManager,
-    tier: DualTier,
-    corner: PipCorner,
-    onCornerChange: (PipCorner) -> Unit,
-    modifier: Modifier = Modifier,
+    state: DualUiState.Ready,
 ) {
     BoxWithConstraints(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(LocalMijickColors.current.backgroundSecondary),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(8.dp),
     ) {
         val bounds = PanelRect(0, 0, constraints.maxWidth, constraints.maxHeight)
         PreviewSurfaceView(
             attach = manager::attachMainPreviewView,
             detach = manager::detachPreviewView,
+            // A front main panel is a selfie: mirror it like every selfie preview.
+            mirror = state.mainIsFront,
             modifier = Modifier.fillMaxSize(),
         )
+        // Same top-bar toggle as the camera screen, so the grid button is not a dead control here.
+        GridOverlay(visible = state.gridVisible, color = LocalMijickColors.current.gridLine)
         SelfiePip(
             manager = manager,
-            tier = tier,
+            tier = state.tier,
+            awaitingSecond = state.awaitingSecond,
             bounds = bounds,
-            corner = corner,
-            onCornerChange = onCornerChange,
+            corner = state.pipCorner,
+            onCornerChange = manager::setPipCorner,
+            // After a swap the PiP holds the back camera, which must not be mirrored.
+            mirror = !state.mainIsFront,
         )
     }
 }
@@ -325,15 +334,18 @@ private fun PreviewSurfaceView(
  * While dragging the panel follows the finger; on release it snaps to the nearest corner, because an
  * arbitrary position could not be reproduced in the output.
  *
- * The live selfie is mirrored, like every selfie preview; the captured original stays unmirrored.
+ * The view is mounted for both tiers: on the sequential tier the front preview only binds for the
+ * second manual tap, and it needs a surface waiting when it does.
  */
 @Composable
 private fun SelfiePip(
     manager: DualPhotoManager,
     tier: DualTier,
+    awaitingSecond: Boolean,
     bounds: PanelRect,
     corner: PipCorner,
     onCornerChange: (PipCorner) -> Unit,
+    mirror: Boolean,
 ) {
     val colors = LocalMijickColors.current
     val density = LocalDensity.current
@@ -380,20 +392,19 @@ private fun SelfiePip(
                 }
             },
     ) {
-        if (tier == DualTier.CONCURRENT) {
-            PreviewSurfaceView(
-                attach = manager::attachSecondaryPreviewView,
-                detach = manager::detachPreviewView,
-                modifier = Modifier.fillMaxSize(),
-                mirror = true,
-            )
-        } else {
+        PreviewSurfaceView(
+            attach = manager::attachSecondaryPreviewView,
+            detach = manager::detachPreviewView,
+            mirror = mirror,
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (tier == DualTier.SEQUENTIAL && !awaitingSecond) {
             SelfiePlaceholder()
         }
     }
 }
 
-/** Sequential tier: the front camera is only opened for its single frame, so the panel is static. */
+/** Sequential tier before the second tap: the front camera is not open yet, so the panel is static. */
 @Composable
 private fun SelfiePlaceholder() {
     val colors = LocalMijickColors.current
@@ -413,7 +424,122 @@ private fun SelfiePlaceholder() {
     }
 }
 
-// ---------------------------------------------------------------- blocked
+// ------------------------------------------------------------------ overlays
+
+/** Keeps the preview visible under a scrim while the shutter runs (§6.4). */
+@Composable
+private fun CaptureProgress(progress: Pair<Int, Int>?) {
+    if (progress == null) return
+    val colors = LocalMijickColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0x66000000)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(color = colors.backgroundInverted)
+            Text(
+                text = stringResource(R.string.mijick_dual_capturing, progress.first, progress.second),
+                color = colors.backgroundInverted,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 16.dp),
+            )
+        }
+    }
+}
+
+/** Failure and manual-sequence hints, as one line so they never stack. */
+@Composable
+private fun StatusHint(
+    state: DualUiState.Ready,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalMijickColors.current
+    val message = when {
+        state.captureFailed -> stringResource(R.string.mijick_dual_capture_failed) to colors.backgroundYellow
+        state.awaitingSecond -> stringResource(R.string.mijick_dual_manual_hint) to colors.backgroundInverted
+        else -> return
+    }
+    Text(
+        text = message.first,
+        color = message.second,
+        fontSize = 12.sp,
+        textAlign = TextAlign.Center,
+        modifier = modifier
+            .padding(bottom = 10.dp, start = 16.dp, end = 16.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0x99000000))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
+}
+
+// ----------------------------------------------------------------------- pill
+
+/** AUTO/MANUAL capture-mode switch; only Dual mode has a second capture rhythm to choose from. */
+@Composable
+private fun DualCaptureModePill(
+    mode: DualCaptureMode,
+    onSelect: (DualCaptureMode) -> Unit,
+) {
+    val colors = LocalMijickColors.current
+    val label = stringResource(R.string.mijick_dual_mode_toggle)
+    val current = stringResource(
+        if (mode == DualCaptureMode.AUTO) R.string.mijick_dual_mode_auto_state
+        else R.string.mijick_dual_mode_manual_state
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .height(28.dp)
+            .clip(RoundedCornerShape(50))
+            .background(colors.backgroundSecondary)
+            .semantics {
+                contentDescription = label
+                stateDescription = current
+            }
+            .padding(horizontal = 3.dp),
+    ) {
+        ModeCell(
+            label = stringResource(R.string.mijick_dual_mode_auto),
+            active = mode == DualCaptureMode.AUTO,
+            onClick = { onSelect(DualCaptureMode.AUTO) },
+        )
+        ModeCell(
+            label = stringResource(R.string.mijick_dual_mode_manual),
+            active = mode == DualCaptureMode.MANUAL,
+            onClick = { onSelect(DualCaptureMode.MANUAL) },
+        )
+    }
+}
+
+@Composable
+private fun ModeCell(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalMijickColors.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .height(22.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (active) colors.backgroundInverted else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (active) colors.backgroundPrimary else colors.textTertiary,
+            fontSize = 10.sp,
+            letterSpacing = 0.5.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+        )
+    }
+}
+
+// -------------------------------------------------------------------- blocked
 
 /** Shared layout for the two states that cannot reach a live session: unsupported device, no CAMERA. */
 @Composable

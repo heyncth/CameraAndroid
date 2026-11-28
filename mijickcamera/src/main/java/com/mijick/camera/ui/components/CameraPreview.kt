@@ -146,9 +146,9 @@ internal fun CameraPreview(
     }
 }
 
-/** Rule-of-thirds grid, 4 lines at 20% white (`CameraView+Grid.swift`). */
+/** Rule-of-thirds grid, 4 lines at 20% white (`CameraView+Grid.swift`). Shared with the dual panel. */
 @Composable
-private fun GridOverlay(visible: Boolean, color: androidx.compose.ui.graphics.Color) {
+internal fun GridOverlay(visible: Boolean, color: androidx.compose.ui.graphics.Color) {
     if (!visible) return
     Canvas(modifier = Modifier.fillMaxSize()) {
         val stroke = 1.dp.toPx()

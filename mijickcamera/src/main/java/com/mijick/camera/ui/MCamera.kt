@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,8 +29,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.mijick.camera.core.CameraOutputType
 import com.mijick.camera.core.MCameraError
 import com.mijick.camera.core.MCameraMedia
+import com.mijick.camera.dual.DualPhotoManager
+import com.mijick.camera.dual.ui.DualPhotoScreen
 import com.mijick.camera.manager.CameraManager
 import com.mijick.camera.manager.DeviceOrientationTracker
 import com.mijick.camera.theme.MijickCameraTheme
@@ -61,9 +65,14 @@ private fun MCameraContent(
     )
     val state by manager.attributes.collectAsStateWithLifecycle()
     val galleryState by manager.gallery.state.collectAsStateWithLifecycle()
+    // Dual Photo is the third output mode, so it needs its own session but the same config surface.
+    val dual: DualPhotoManager = viewModel(
+        factory = viewModelFactory { initializer { DualPhotoManager() } },
+    )
     val controller = remember(manager, config.closeMCameraAction) {
         MCameraController(manager, config.closeMCameraAction)
     }
+    val isDual = state.outputType == CameraOutputType.DUAL
 
     LaunchedEffect(config) {
         manager.configure(config.initialAttributes())
@@ -105,19 +114,42 @@ private fun MCameraContent(
         }
     }
 
-    LaunchedEffect(cameraGranted) {
-        if (cameraGranted) {
-            manager.setup(context, lifecycleOwner)
+    //
+    // Mode hand-off. CameraX binds one session per provider here, so the two managers must never be
+    // live at the same time: entering Dual releases the single camera, leaving it releases the dual
+    // session. The mode row is the only way in and out, so this effect is the whole transition.
+    LaunchedEffect(cameraGranted, isDual) {
+        if (isDual) {
+            manager.cancel()
+            // Carry the top-bar preferences in, so toggling grid or flash in Photo/Video keeps working.
+            dual.applyPreferences(
+                gridVisible = state.isGridVisible,
+                flashMode = state.flashMode,
+                mirrorSelfie = true,
+            )
+            // A denied CAMERA permission is reported by the manager itself, as PermissionDenied.
+            dual.setup(context, lifecycleOwner)
+        } else {
+            dual.release()
+            if (cameraGranted) manager.setup(context, lifecycleOwner)
         }
     }
 
-    DisposableEffect(manager) {
+    // One combined dual image per shutter sequence, delivered on the normal photo path: the demo's
+    // gallery refresh, thumbnail and reopen logic then work for Dual without any special casing.
+    val currentConfig by rememberUpdatedState(config)
+    LaunchedEffect(dual) {
+        dual.captures.collect { bitmap -> currentConfig.onImageCaptured(bitmap, controller) }
+    }
+
+    DisposableEffect(manager, dual) {
         val tracker = DeviceOrientationTracker(context) { orientation ->
             manager.setDeviceOrientation(orientation)
         }
         tracker.startTracking()
         onDispose {
             tracker.stopTracking()
+            dual.release()
             manager.cancel()
         }
     }
@@ -154,11 +186,21 @@ private fun MCameraContent(
                 { manager.clearCapturedMedia() },
                 { notifyCapturedMedia(media, config, controller, manager) },
             )
+        } else if (isDual) {
+            DualPhotoScreen(
+                manager = dual,
+                cameraManager = manager,
+                closeAction = config.closeMCameraAction,
+                onRetryPermission = {
+                    permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                },
+            )
         } else {
             config.cameraScreen(manager, config.closeMCameraAction)
         }
 
-        if (!galleryState.isVisible) {
+        // Dual renders its own unsupported / permission states, so the shared error card stays out.
+        if (!galleryState.isVisible && !isDual) {
             state.error?.let { error ->
                 Box(
                     modifier = Modifier

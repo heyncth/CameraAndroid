@@ -6,8 +6,7 @@ import kotlin.math.abs
 /**
  * Capture tier actually used for a shot.
  *
- * Public because [com.mijick.camera.dual.DualCaptureResult] reports it to callers and stores it in
- * the saved metadata.
+ * Public because [com.mijick.camera.dual.DualUiState.Ready] reports it to the camera chrome.
  */
 enum class DualTier { CONCURRENT, SEQUENTIAL }
 

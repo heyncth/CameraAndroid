@@ -95,13 +95,15 @@ internal fun MijickModeSelector(
                     when (mode) {
                         CameraOutputType.PHOTO -> R.string.mijick_camera_output_photo
                         CameraOutputType.VIDEO -> R.string.mijick_camera_output_video
+                        CameraOutputType.DUAL -> R.string.mijick_camera_output_dual
                     }
                 )
-                // The visible row is just "Photo" / "Video"; screen readers get the action.
+                // The visible row is just "Photo" / "Video" / "Dual"; screen readers get the action.
                 val action = stringResource(
                     when (mode) {
                         CameraOutputType.PHOTO -> R.string.mijick_camera_capture_photo
                         CameraOutputType.VIDEO -> R.string.mijick_camera_capture_video
+                        CameraOutputType.DUAL -> R.string.mijick_camera_capture_dual
                     }
                 )
                 Box(

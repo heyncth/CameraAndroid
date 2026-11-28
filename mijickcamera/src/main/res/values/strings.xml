@@ -29,6 +29,8 @@
     <string name="mijick_camera_recording_time">Recording time %1$s</string>
     <string name="mijick_camera_output_photo">Photo</string>
     <string name="mijick_camera_output_video">Video</string>
+    <string name="mijick_camera_output_dual">Dual</string>
+    <string name="mijick_camera_capture_dual">Take dual photo</string>
 
     <!-- Gallery -->
     <string name="mijick_camera_gallery">Gallery</string>
@@ -61,24 +63,17 @@
     <string name="mijick_gallery_cannot_play">Can\u2019t play this video</string>
 
     <!-- Dual photo (docs/dual_photo.md) -->
-    <string name="mijick_dual_title">Dual Photo</string>
-    <string name="mijick_dual_close">Close</string>
-    <string name="mijick_dual_swap">Swap cameras</string>
-    <string name="mijick_dual_selfie">Selfie</string>
     <string name="mijick_dual_selfie_unavailable">Selfie preview needs concurrent cameras</string>
     <string name="mijick_dual_capturing">Capturing %1$d/%2$d</string>
-    <string name="mijick_dual_originals">Originals</string>
-    <string name="mijick_dual_combined">Combined</string>
-    <string name="mijick_dual_retake">Retake</string>
-    <string name="mijick_dual_save_all">Save all</string>
-    <string name="mijick_dual_saved">Saved %1$d images</string>
-    <string name="mijick_dual_save_failed">Couldn\u2019t save images</string>
-    <string name="mijick_dual_partial">Only one image was captured</string>
-    <string name="mijick_dual_delta_warning">The two photos are %1$s s apart — the moment may differ.</string>
     <string name="mijick_dual_unsupported_title">Dual Photo is not available on this device</string>
     <string name="mijick_dual_unsupported_body">Your device does not allow capturing with the front and back cameras at the same time.</string>
     <string name="mijick_dual_try_again">Try again</string>
     <string name="mijick_dual_back">Back</string>
     <string name="mijick_dual_capture_failed">Couldn\u2019t capture. Try again.</string>
-    <string name="mijick_dual_sequential_hint">Sequential mode: the second photo is taken right after the first.</string>
+    <string name="mijick_dual_mode_auto">AUTO</string>
+    <string name="mijick_dual_mode_manual">MANUAL</string>
+    <string name="mijick_dual_mode_toggle">Capture mode</string>
+    <string name="mijick_dual_mode_auto_state">Automatic: one tap captures both cameras</string>
+    <string name="mijick_dual_mode_manual_state">Manual: one tap per camera</string>
+    <string name="mijick_dual_manual_hint">Tap again to capture the selfie</string>
 </resources>

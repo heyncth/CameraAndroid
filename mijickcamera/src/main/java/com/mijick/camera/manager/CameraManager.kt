@@ -622,6 +622,8 @@ class CameraManager internal constructor() : ViewModel() {
         when (_attributes.value.outputType) {
             CameraOutputType.PHOTO -> takePicture()
             CameraOutputType.VIDEO -> toggleRecording()
+            // DUAL is driven by DualPhotoManager; this manager is unbound in that mode.
+            CameraOutputType.DUAL -> Unit
         }
     }
 

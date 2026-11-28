@@ -125,7 +125,8 @@ class CameraLogicTest {
         assertEquals(CameraHDRMode.AUTO, CameraHDRMode.ON.next())
         assertEquals(CameraHDRMode.OFF, CameraHDRMode.AUTO.next())
         assertEquals(CameraOutputType.VIDEO, CameraOutputType.PHOTO.next())
-        assertEquals(CameraOutputType.PHOTO, CameraOutputType.VIDEO.next())
+        assertEquals(CameraOutputType.DUAL, CameraOutputType.VIDEO.next())
+        assertEquals(CameraOutputType.PHOTO, CameraOutputType.DUAL.next())
     }
 
     @Test
