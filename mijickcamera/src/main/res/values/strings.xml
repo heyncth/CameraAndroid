@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mijick_camera_error_enable_camera_access">Enable Camera Access</string>
+    <string name="mijick_camera_error_enable_microphone_access">Enable Microphone Access</string>
+    <string name="mijick_camera_error_camera_description">MijickCamera needs access to your camera to take photos and record videos. Allow camera access in system settings to continue.</string>
+    <string name="mijick_camera_error_microphone_description">MijickCamera needs access to your microphone to record videos with sound. Allow microphone access in system settings to continue.</string>
+    <string name="mijick_camera_error_cannot_setup_camera">Camera couldn\u2019t start</string>
+    <string name="mijick_camera_error_cannot_setup_camera_description">Another app may be using the camera, or this device doesn\u2019t support the selected camera. Close other camera apps and try again.</string>
+    <string name="mijick_camera_error_capture_failed">Couldn\u2019t take photo</string>
+    <string name="mijick_camera_error_capture_failed_description">The photo wasn\u2019t saved. Try again.</string>
+    <string name="mijick_camera_open_settings">Open Settings</string>
+    <string name="mijick_camera_close">Close camera</string>
+    <string name="mijick_camera_switch_camera">Switch camera</string>
+    <string name="mijick_camera_capture">Capture</string>
+    <string name="mijick_camera_capture_photo">Take photo</string>
+    <string name="mijick_camera_capture_video">Record video</string>
+    <string name="mijick_camera_flash">Flash</string>
+    <string name="mijick_camera_flash_off">Flash off</string>
+    <string name="mijick_camera_flash_on">Flash on</string>
+    <string name="mijick_camera_flash_auto">Flash auto</string>
+    <string name="mijick_camera_light">Torch</string>
+    <string name="mijick_camera_grid">Grid</string>
+    <string name="mijick_camera_grid_on">Grid on</string>
+    <string name="mijick_camera_grid_off">Grid off</string>
+    <string name="mijick_camera_mirror">Mirror output</string>
+    <string name="mijick_camera_retake">Retake</string>
+    <string name="mijick_camera_accept">Save</string>
+    <string name="mijick_camera_focus_indicator">Focus point</string>
+    <string name="mijick_camera_recording_time">Recording time %1$s</string>
+    <string name="mijick_camera_output_photo">Photo</string>
+    <string name="mijick_camera_output_video">Video</string>
+
+    <!-- Gallery -->
+    <string name="mijick_camera_gallery">Gallery</string>
+    <string name="mijick_gallery_title">Photos</string>
+    <string name="mijick_gallery_back">Back</string>
+    <string name="mijick_gallery_select">Select</string>
+    <string name="mijick_gallery_cancel">Cancel</string>
+    <string name="mijick_gallery_selected">%1$d selected</string>
+    <string name="mijick_gallery_share">Share</string>
+    <string name="mijick_gallery_delete">Delete</string>
+    <string name="mijick_gallery_delete_title">Delete photos?</string>
+    <string name="mijick_gallery_delete_message">These items will be permanently deleted.</string>
+    <string name="mijick_gallery_delete_confirm">Delete</string>
+    <string name="mijick_gallery_delete_failed_title">Couldn\u2019t delete</string>
+    <string name="mijick_gallery_delete_failed">Couldn\u2019t delete %1$d items</string>
+    <string name="mijick_gallery_share_failed_title">Couldn\u2019t share</string>
+    <string name="mijick_gallery_share_failed">Couldn\u2019t share %1$d items</string>
+    <string name="mijick_gallery_ok">OK</string>
+    <string name="mijick_gallery_empty_title">No Photos or Videos</string>
+    <string name="mijick_gallery_empty_description">Captures will appear here.</string>
+    <string name="mijick_gallery_load_failed">Couldn\u2019t load photos</string>
+    <string name="mijick_gallery_retry">Retry</string>
+    <string name="mijick_gallery_permission_title">Allow access to your photos</string>
+    <string name="mijick_gallery_permission_description">MijickCamera needs access to show photos and videos from your library.</string>
+    <string name="mijick_gallery_allow_access">Allow access</string>
+    <string name="mijick_gallery_play">Play</string>
+    <string name="mijick_gallery_pause">Pause</string>
+    <string name="mijick_gallery_photo_item">Photo</string>
+    <string name="mijick_gallery_video_item">Video</string>
+    <string name="mijick_gallery_cannot_play">Can\u2019t play this video</string>
+
+    <!-- Dual photo (docs/dual_photo.md) -->
+    <string name="mijick_dual_title">Dual Photo</string>
+    <string name="mijick_dual_close">Close</string>
+    <string name="mijick_dual_swap">Swap cameras</string>
+    <string name="mijick_dual_selfie">Selfie</string>
+    <string name="mijick_dual_selfie_unavailable">Selfie preview needs concurrent cameras</string>
+    <string name="mijick_dual_capturing">Capturing %1$d/%2$d</string>
+    <string name="mijick_dual_originals">Originals</string>
+    <string name="mijick_dual_combined">Combined</string>
+    <string name="mijick_dual_retake">Retake</string>
+    <string name="mijick_dual_save_all">Save all</string>
+    <string name="mijick_dual_saved">Saved %1$d images</string>
+    <string name="mijick_dual_save_failed">Couldn\u2019t save images</string>
+    <string name="mijick_dual_partial">Only one image was captured</string>
+    <string name="mijick_dual_delta_warning">The two photos are %1$s s apart — the moment may differ.</string>
+    <string name="mijick_dual_unsupported_title">Dual Photo is not available on this device</string>
+    <string name="mijick_dual_unsupported_body">Your device does not allow capturing with the front and back cameras at the same time.</string>
+    <string name="mijick_dual_try_again">Try again</string>
+    <string name="mijick_dual_back">Back</string>
+    <string name="mijick_dual_capture_failed">Couldn\u2019t capture. Try again.</string>
+    <string name="mijick_dual_sequential_hint">Sequential mode: the second photo is taken right after the first.</string>
+</resources>

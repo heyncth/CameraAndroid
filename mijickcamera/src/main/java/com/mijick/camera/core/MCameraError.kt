@@ -1,0 +1,8 @@
+package com.mijick.camera.core
+
+enum class MCameraError {
+    MICROPHONE_PERMISSIONS_NOT_GRANTED,
+    CAMERA_PERMISSIONS_NOT_GRANTED,
+    CANNOT_SETUP_CAMERA,
+    CAPTURE_FAILED,
+}
