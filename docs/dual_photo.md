@@ -9,6 +9,14 @@
 > the original, larger design and are kept for reference: the review screen, the Split layout,
 > original-image saving, the delta/partial flow and the MediaStore writer were **not** built. Where
 > they disagree with §3, §3 wins.
+>
+> **Sequential-only (02/12/2026).** The concurrent tier was removed: `DualCapability` has only
+> `SequentialOnly` / `Unsupported`, one engine (`SequentialCaptureEngine`), and `bindMain` rebinds
+> the single live camera. FR-008's concurrent branch and §5.1–§5.2 are obsolete; the flow diagrams
+> in §3 still read correctly because sequential was always the fallback path. Mirror defaults off
+> (`mirrorSelfie = false`); previews mirror only when the slot holds the front camera **and** the
+> toggle is on, so preview and composed image match (WYSIWYG). The mirror toggle is dual's own and
+> is not carried over from Photo/Video mode.
 
 ## Tags used throughout this document
 
@@ -79,13 +87,13 @@ Dual Photo is the camera's third output mode (Photo · Video · Dual). It captur
 | FR-005 | Support PiP layout | `[MUST]` |
 | FR-006 |~~Support Split Screen layout~~ — removed; PiP is the only arrangement | — |
 | FR-007 | Check device capability before entering Dual mode | `[MUST]` |
-| FR-008 | Fallback: sequential capture when concurrent is unavailable | `[MUST]` |
+| FR-008 | ~~Fallback: sequential capture when concurrent is unavailable~~ — concurrent tier removed 02/12/2026; sequential is the only path | `[MUST]` |
 | FR-009 | Show an "unsupported" screen when both tiers fail | `[MUST]` |
 | FR-010 |~~Review screen with Originals / Combined / Edit tabs~~ — removed; no review step, the combined image is handed straight to `MCameraConfig.onImageCaptured` | — |
 | FR-011 | Deliver the combined image to the host app (it decides how to save / share) | `[MUST]` |
 | FR-012 | Record the timestamp delta, warn when it exceeds the threshold | `[SHOULD]` |
 | FR-013 | Draggable / resizable PiP | `[OPTIONAL]` — P1 |
-| FR-014 | Swap Main/Secondary by tap (concurrent tier only) | `[MUST]` |
+| FR-014 | Swap Main/Secondary by tap (both tiers) | `[MUST]` |
 | FR-015 | Independent exposure / flash / zoom | `[OPTIONAL]` — P1 |
 | FR-016 | AUTO / MANUAL capture-mode switch in the top bar (Dual only) | `[MUST]` |
 | FR-017 | Dual is reached from the mode row, not from a separate screen or entry point | `[MUST]` |
@@ -102,8 +110,8 @@ Dual Photo is the camera's third output mode (Photo · Video · Dual). It captur
 
 ### 2.3 In Scope (MVP / P0)
 
-- Concurrent preview (tier 1)
-- Sequential fallback (tier 2)
+- ~~Concurrent preview (tier 1)~~ — removed 02/12/2026
+- Sequential capture (single tier)
 - Unsupported screen (tier fail)
 - PiP + Split layout
 - 1-Shutter dual capture
@@ -166,12 +174,13 @@ shared with `DefaultCameraScreen` through `ui/components/CameraChrome.kt`.
 | Floating area | Front camera PiP, draggable, snaps to a corner |
 | Bottom | Mode row (Photo · Video · Dual), Shutter, camera switch |
 
-Hidden in Dual: zoom presets and the gallery button (documented limitations, §12.3).
+Hidden in Dual: zoom presets and the torch/light controls (documented limitations, §12.3). The
+gallery button stays available and overlays the Dual screen.
 
 Interactions:
 - Tap Shutter → dual capture (§3.5)
 - Drag PiP → the panel snaps to the nearest corner; the corner is reused by the composed image
-- Tap the camera-switch button → swap Main/PiP (concurrent tier only)
+- Tap the camera-switch button → swap Main/PiP (both tiers; sequential rebinds its one live camera)
 - Tap AUTO / MANUAL → one tap for both frames, or one tap per frame
 - Tap Photo / Video → leave Dual mode
 
@@ -198,9 +207,16 @@ Shutter
 MANUAL — one tap per frame, the app alternates the capture target:
 
 ```
-Tap 1 → CAPTURING(1/2) → first frame held → READY (awaiting second, hint shown)
-Tap 2 → CAPTURING(2/2) → compose with the held frame → onImageCaptured(combined) → READY
+Tap 1 → CAPTURING(1/2) → first frame held → main panel moves to the other lens
+        → READY (awaiting second, gallery + swap hidden, hint shown)
+Tap 2 → CAPTURING(2/2) → capture the other lens → main panel returns to the step-0 lens
+        → compose with the held frame → onImageCaptured(combined) → READY
 ```
+
+The composed image puts the step-0 frame in the main area and the second frame in the PiP, so the
+output matches the panel order at rest. Only the slot holding the front camera is mirrored, and only
+when `mirrorSelfie` is on (default off). Sequential rebinds the main panel between the two taps; its
+PiP stays a placeholder throughout, because only one camera is ever live.
 
 There is no review screen and no partial save: either a complete combined image is delivered or the
 session returns to READY with a failure message. Switching AUTO/MANUAL drops a held frame.
@@ -574,8 +590,9 @@ a single photo. Ownership transfers to the receiver; the library never recycles 
 
 ### 8.3 File Format & Naming
 
-Decided by the host app. The demo saves `capture_<timestamp>.jpg` (JPEG, quality 95) into its
-`captures/` directory and then refreshes the in-camera gallery, exactly as for a single photo.
+Decided by the host app. The demo saves `capture_<timestamp>.jpg` (JPEG, quality 95) into the stock
+gallery (`DCIM/Camera` through MediaStore) and then refreshes the in-camera gallery, exactly as for a
+single photo.
 
 ### 8.4 Metadata
 
@@ -743,11 +760,11 @@ Phase 2 → 3 → 5 (capability first, sequentially). Phase 6 in parallel with 5
 - Concurrent preview may be capped at 720p/1440p even when captures are higher quality
 - No published device model database — must be measured
 - Tier 3 (burst+flip) and Tier 4 (manual capture) are **removed from scope**
-- Zoom presets and the gallery button are hidden while Dual is active: the single-camera session is
-  unbound, so neither the lens rebind nor the gallery's cancel/setup pair would work
-- Swap needs two live previews, so it is shown only on the concurrent tier; the sequential tier keeps
-  the back camera on the main panel and can only place the selfie in the PiP area
-- Sequential tier before the second manual tap: the PiP is a placeholder, the front camera is not open
+- Zoom presets and the torch/light controls are hidden while Dual is active: they act on the
+  single-camera session, which is unbound. The gallery button stays available: opening it overlays
+  Dual, and closing it skips the single-camera rebind while `outputType == DUAL`
+- Swap works on both tiers; the sequential tier rebinds its one live camera (short black frame)
+- Sequential tier: only the main panel is live at any time; the PiP is always a placeholder
 - Torch/light is not offered in Dual
 
 ### 12.4 Future Improvements

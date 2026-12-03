@@ -13,7 +13,6 @@ import androidx.lifecycle.viewModelScope
 import com.mijick.camera.core.CameraFlashMode
 import com.mijick.camera.core.CameraPosition
 import com.mijick.camera.dual.engine.CapturedFrame
-import com.mijick.camera.dual.engine.ConcurrentCaptureEngine
 import com.mijick.camera.dual.engine.DualCaptureEngine
 import com.mijick.camera.dual.engine.DualTier
 import com.mijick.camera.dual.engine.SequentialCaptureEngine
@@ -62,8 +61,8 @@ sealed interface DualUiState {
         val gridVisible: Boolean = true,
         val flashMode: CameraFlashMode = CameraFlashMode.OFF,
         val hasFlash: Boolean = false,
-        /** Mirror the selfie in the composed image (previews are always mirrored). */
-        val mirrorSelfie: Boolean = true,
+        /** Mirror the selfie in previews and in the composed image (default off). */
+        val mirrorSelfie: Boolean = false,
     ) : DualUiState
 
     data class Capturing(val step: Int, val total: Int) : DualUiState
@@ -103,11 +102,14 @@ class DualPhotoManager : ViewModel() {
 
     private var pipCorner: PipCorner = PipCorner.TOP_LEFT
     private var mainIsFront: Boolean = false
+    /** The lens the main panel showed when the manual sequence started; the panel returns to it. */
+    private var step0MainIsFront: Boolean = false
     private var captureMode: DualCaptureMode = DualCaptureMode.AUTO
 
     private var gridVisible: Boolean = true
     private var flashMode: CameraFlashMode = CameraFlashMode.OFF
-    private var mirrorSelfie: Boolean = true
+    /** Mirrors the selfie in the composed image; previews follow the same flag (WYSIWYG). */
+    private var mirrorSelfie: Boolean = false
 
     /** First frame of a manual sequence, decoded and held until the second tap. */
     private var pending: Bitmap? = null
@@ -154,7 +156,7 @@ class DualPhotoManager : ViewModel() {
             }
             this@DualPhotoManager.provider = provider
 
-            val capability = DualCapabilityDetector.detect(context, provider)
+            val capability = DualCapabilityDetector.detect(context)
             val bound = bindEngine(capability, provider, lifecycleOwner)
             if (bound == null) {
                 _state.value = DualUiState.Unsupported
@@ -187,6 +189,8 @@ class DualPhotoManager : ViewModel() {
         provider = null
         recyclePending()
         lastReady = null
+        mainIsFront = false
+        step0MainIsFront = false
         _state.value = DualUiState.Preparing
     }
 
@@ -203,29 +207,6 @@ class DualPhotoManager : ViewModel() {
         provider: ProcessCameraProvider,
         owner: LifecycleOwner,
     ): DualCaptureEngine? = when (capability) {
-        is DualCapability.Concurrent -> {
-            val appContext = context ?: return null
-            val concurrent = ConcurrentCaptureEngine(
-                provider = provider,
-                lifecycleOwner = owner,
-                context = appContext,
-                frontId = capability.frontId,
-                backId = capability.backId,
-                executor = executor,
-            )
-            if (concurrent.bind()) {
-                concurrent
-            } else {
-                // Hardware advertised the pair but refused the bind: downgrade silently and remember
-                // it, so the next launch skips the failing probe.
-                concurrent.unbind()
-                DualCapabilityDetector.markSequentialOnly(
-                    appContext,
-                    DualCapability.SequentialOnly(capability.frontId, capability.backId),
-                )
-                bindSequential(provider, owner, capability.frontId, capability.backId)
-            }
-        }
         is DualCapability.SequentialOnly ->
             bindSequential(provider, owner, capability.frontId, capability.backId)
         DualCapability.Unsupported -> null
@@ -273,28 +254,39 @@ class DualPhotoManager : ViewModel() {
     }
 
     /**
-     * The engines always report the back camera as `main`. Swapping therefore only swaps the
-     * surfaces, which is also exactly what the composer is told to do.
+     * Sequential tier: exactly one lens is bound and the engine parks it on the surface the manager
+     * hands out, so the raw mapping is always the right one.
      */
     private fun syncPreviews() {
         val engine = engine ?: return
         val main = mainPreviewView?.surfaceProvider
         val secondary = secondaryPreviewView?.surfaceProvider
-        if (mainIsFront) engine.attachPreviews(main = secondary, secondary = main)
-        else engine.attachPreviews(main = main, secondary = secondary)
+        engine.attachPreviews(main = main, secondary = secondary)
+    }
+
+    /**
+     * Moves the main panel to [targetIsFront] by rebinding the one live camera. Returns false when
+     * the rebind failed (state is left untouched).
+     */
+    private suspend fun moveMainPanel(targetIsFront: Boolean): Boolean {
+        val engine = engine ?: return false
+        val target = if (targetIsFront) CameraPosition.FRONT else CameraPosition.BACK
+        if (!engine.bindMain(target)) return false
+        mainIsFront = targetIsFront
+        syncPreviews()
+        return true
     }
 
     // --------------------------------------------------------------- controls
 
-    /** Preferences carried over when Dual mode is entered, so the top bar does not reset. */
+    /** Preferences carried over when Dual mode is entered, so the top bar does not reset.
+     *  The mirror toggle stays dual's own (default off) and is deliberately not carried over. */
     fun applyPreferences(
         gridVisible: Boolean,
         flashMode: CameraFlashMode,
-        mirrorSelfie: Boolean,
     ) {
         this.gridVisible = gridVisible
         this.flashMode = flashMode
-        this.mirrorSelfie = mirrorSelfie
         engine?.setFlashMode(flashMode)
         if (_state.value is DualUiState.Ready) publishReady()
     }
@@ -322,8 +314,17 @@ class DualPhotoManager : ViewModel() {
         if (captureMode == mode) return
         captureMode = mode
         // A half-finished sequence belongs to the old mode; it can never be completed.
+        val hadPending = pending != null
         recyclePending()
-        if (_state.value is DualUiState.Ready) publishReady()
+        if (hadPending) {
+            // The panel was swapped for the second tap; send it back to the step-0 lens.
+            viewModelScope.launch {
+                moveMainPanel(step0MainIsFront)
+                if (_state.value is DualUiState.Ready) publishReady()
+            }
+        } else if (_state.value is DualUiState.Ready) {
+            publishReady()
+        }
     }
 
     /**
@@ -338,16 +339,14 @@ class DualPhotoManager : ViewModel() {
         publishReady()
     }
 
-    /**
-     * Swap the main panel and the PiP. Only the concurrent tier has two live previews, so on the
-     * sequential tier a swap would leave one panel black.
-     */
+    /** Swap the main panel and the PiP. Sequential rebinds the one live camera; concurrent just
+     * moves the surfaces. Blocked while a manual sequence holds its first frame. */
     fun swapCameras() {
         val ready = _state.value as? DualUiState.Ready ?: return
-        if (ready.tier != DualTier.CONCURRENT || ready.awaitingSecond) return
-        mainIsFront = !mainIsFront
-        syncPreviews()
-        publishReady()
+        if (ready.awaitingSecond) return
+        viewModelScope.launch {
+            if (moveMainPanel(!mainIsFront)) publishReady()
+        }
     }
 
     /** Preview/layout snapshot captured before a shutter press, `null` before the first bind. */
@@ -386,29 +385,35 @@ class DualPhotoManager : ViewModel() {
         }
     }
 
-    /** AUTO: one tap, both cameras. */
+    /** AUTO: one tap, both cameras; the composed main slot follows the panel at shutter time. */
     private fun captureAutomatic(engine: DualCaptureEngine) {
         recyclePending()
-        val total = if (engine.tier == DualTier.CONCURRENT) 1 else 2
-        _state.value = DualUiState.Capturing(1, total)
         captureJob = viewModelScope.launch {
+            val mainAtRest = mainIsFront
+            _state.value = DualUiState.Capturing(1, 2)
             updateRotation()
-            val outcome = engine.capture { step -> _state.value = DualUiState.Capturing(step, total) }
-            if (outcome.isTotalFailure) {
+            val outcome = engine.capture { step -> _state.value = DualUiState.Capturing(step, 2) }
+            // engine.capture leaves the binding on the front camera; put the panel back where it was.
+            if (!moveMainPanel(mainAtRest)) {
+                mainIsFront = mainAtRest
                 syncPreviews()
+            }
+            if (outcome.isTotalFailure) {
                 publishReady(captureFailed = true)
                 return@launch
             }
+            // Main slot = the lens the panel showed when the shutter was pressed.
             deliver(
-                mainFrame = if (mainIsFront) outcome.front else outcome.back,
-                pipFrame = if (mainIsFront) outcome.back else outcome.front,
+                mainFrame = if (mainAtRest) outcome.front else outcome.back,
+                pipFrame = if (mainAtRest) outcome.back else outcome.front,
             )
         }
     }
 
-    /** MANUAL step 1: hold the main frame; the next tap captures the other camera. */
+    /** MANUAL step 1: hold the main frame; the main panel then moves to the other lens. */
     private fun captureFirst(engine: DualCaptureEngine) {
         recyclePending()
+        step0MainIsFront = mainIsFront
         _state.value = DualUiState.Capturing(1, 2)
         captureJob = viewModelScope.launch {
             updateRotation()
@@ -420,32 +425,39 @@ class DualPhotoManager : ViewModel() {
                 return@launch
             }
             pending = bitmap
-            syncPreviews()
+            // Step 1: frame the second shot where it will land — on the main panel.
+            if (!moveMainPanel(!step0MainIsFront)) {
+                recyclePending()
+                publishReady(captureFailed = true)
+                return@launch
+            }
             publishReady(awaitingSecond = true)
         }
     }
 
-    /** MANUAL step 2: capture the other camera and compose with the held frame. */
+    /** MANUAL step 2: capture the other camera, restore the step-0 panel, compose. */
     private fun captureSecond(engine: DualCaptureEngine) {
         val first = pending ?: return
         pending = null
+        val step0 = step0MainIsFront
         _state.value = DualUiState.Capturing(2, 2)
         captureJob = viewModelScope.launch {
             updateRotation()
-            val frame = engine.captureLens(pipPosition())
+            val other = if (step0) CameraPosition.BACK else CameraPosition.FRONT
+            val frame = engine.captureLens(other)
             val second = withContext(Dispatchers.Default) { frame?.decodeUpright() }
-            composeAndDeliver(
-                main = if (mainIsFront) second else first,
-                pip = if (mainIsFront) first else second,
-            )
+            // Panel returns to the step-0 lens before the result is shown. Even when the rebind
+            // fails the state must match the step-0 lens, or the composed mirror slot is wrong.
+            if (!moveMainPanel(step0)) {
+                mainIsFront = step0
+                syncPreviews()
+            }
+            composeAndDeliver(main = first, pip = second, mainIsFrontAtRest = step0)
         }
     }
 
     private fun mainPosition(): CameraPosition =
         if (mainIsFront) CameraPosition.FRONT else CameraPosition.BACK
-
-    private fun pipPosition(): CameraPosition =
-        if (mainIsFront) CameraPosition.BACK else CameraPosition.FRONT
 
     private suspend fun deliver(mainFrame: CapturedFrame?, pipFrame: CapturedFrame?) {
         val decoded = withContext(Dispatchers.Default) {
@@ -456,9 +468,14 @@ class DualPhotoManager : ViewModel() {
 
     /**
      * Composes the combined image, recycles both inputs and hands the result to the collector.
-     * Always restores the live preview, even when a frame was lost (§9).
+     * The selfie frame goes to whichever panel shows the front camera at rest, and only that slot
+     * is mirrored (`mirrorSelfie`), matching the single-camera front path.
      */
-    private suspend fun composeAndDeliver(main: Bitmap?, pip: Bitmap?) {
+    private suspend fun composeAndDeliver(
+        main: Bitmap?,
+        pip: Bitmap?,
+        mainIsFrontAtRest: Boolean = mainIsFront,
+    ) {
         syncPreviews()
         if (main == null || pip == null) {
             main?.recycle()
@@ -466,21 +483,24 @@ class DualPhotoManager : ViewModel() {
             publishReady(captureFailed = true)
             return
         }
-        // The selfie is mirrored by default (`mirrorSelfie`), matching the single-camera front path.
+        val mirrorMain = mainIsFrontAtRest && mirrorSelfie
+        val mirrorPip = !mainIsFrontAtRest && mirrorSelfie
         val combined = withContext(Dispatchers.Default) {
-            val pipBitmap = if (mirrorSelfie) BitmapTransform.mirror(pip) else pip
-            runCatching { DualComposer.compose(main, pipBitmap, pipCorner) }
-                .onFailure { if (pipBitmap !== pip) pipBitmap.recycle() }
+            val mainBitmap = if (mirrorMain) BitmapTransform.mirror(main) else main
+            val pipBitmap = if (mirrorPip) BitmapTransform.mirror(pip) else pip
+            runCatching { DualComposer.compose(mainBitmap, pipBitmap, pipCorner) }
                 .getOrNull()
-        }
-        if (combined == null) {
-            main.recycle()
-            pip.recycle()
-            publishReady(captureFailed = true)
-            return
+                .also {
+                    if (mainBitmap !== main) mainBitmap.recycle()
+                    if (pipBitmap !== pip) pipBitmap.recycle()
+                }
         }
         main.recycle()
         pip.recycle()
+        if (combined == null) {
+            publishReady(captureFailed = true)
+            return
+        }
         // Ownership of the combined bitmap moves to the receiver: it is never recycled here.
         _captures.tryEmit(combined)
         publishReady()

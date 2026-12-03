@@ -18,12 +18,13 @@ import java.util.concurrent.Executor
 /**
  * Tier 2: one shutter, two captures in series, for devices without a concurrently bindable pair.
  *
- * The back preview stays live until the shutter is pressed. Exactly one unbind/bind cycle is used:
- * back capture → bind front → front capture → restore back preview.
+ * Exactly one camera is bound at a time, and the bound camera always owns the main surface
+ * ([boundPosition]). The manual sequence and the flip button move that binding between the two
+ * lenses through [bindMain]; [captureLens] then fires the shutter on whatever is already bound, so
+ * the preview never blanks between the two taps.
  *
- * The front camera gets no live panel in this tier's automatic path. The manual sequence is the
- * exception: its second tap binds a front `Preview` onto the PiP surface, so the selfie is framed in
- * the panel it will actually occupy even though the two cameras are never open together.
+ * The automatic path is the old sequence: back capture → bind front → front capture → restore back
+ * preview. The front camera gets no live panel outside a manual swap: the PiP stays a placeholder.
  *
  * Capture uses `CAPTURE_MODE_MAXIMIZE_QUALITY` with an aspect-ratio-only selector, so the originals
  * are the largest JPEG the sensor offers rather than the 1440p concurrent ceiling.
@@ -47,6 +48,9 @@ internal class SequentialCaptureEngine(
     private var frontCapture: ImageCapture? = null
 
     private var backCamera: Camera? = null
+
+    /** The one lens currently bound; its preview owns the main surface. */
+    private var boundPosition: CameraPosition = CameraPosition.BACK
 
     private var flashMode: CameraFlashMode = CameraFlashMode.OFF
 
@@ -108,6 +112,7 @@ internal class SequentialCaptureEngine(
         frontCapture = front
         this.frontPreview = frontPreview
         backCamera = camera
+        boundPosition = CameraPosition.BACK
         preview.setSurfaceProvider(mainSurface)
         frontPreview.setSurfaceProvider(secondarySurface)
         return true
@@ -116,8 +121,39 @@ internal class SequentialCaptureEngine(
     override fun attachPreviews(main: Preview.SurfaceProvider?, secondary: Preview.SurfaceProvider?) {
         mainSurface = main
         secondarySurface = secondary
-        backPreview?.setSurfaceProvider(main)
-        frontPreview?.setSurfaceProvider(secondary)
+        // The bound lens is what the main panel shows; the parked preview waits on the PiP surface.
+        val boundPreview = if (boundPosition == CameraPosition.FRONT) frontPreview else backPreview
+        val otherPreview = if (boundPosition == CameraPosition.FRONT) backPreview else frontPreview
+        boundPreview?.setSurfaceProvider(main)
+        otherPreview?.setSurfaceProvider(secondary)
+    }
+
+    override suspend fun bindMain(position: CameraPosition): Boolean {
+        if (position == boundPosition) return true
+        return bindPosition(position)
+    }
+
+    /** One unbind/bind cycle moving the main panel to [position]. */
+    private fun bindPosition(position: CameraPosition): Boolean {
+        val preview = if (position == CameraPosition.FRONT) frontPreview else backPreview
+        val capture = if (position == CameraPosition.FRONT) frontCapture else backCapture
+        val selector = if (position == CameraPosition.FRONT) frontSelector else backSelector
+        if (preview == null || capture == null) return false
+        val bound = runCatching {
+            provider.unbindAll()
+            preview.setSurfaceProvider(mainSurface)
+            provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+        }.onSuccess { camera ->
+            if (position == CameraPosition.BACK) backCamera = camera
+        }.isSuccess
+        if (!bound) {
+            restoreBackPreview()
+            return false
+        }
+        boundPosition = position
+        val other = if (position == CameraPosition.FRONT) backPreview else frontPreview
+        other?.setSurfaceProvider(secondarySurface)
+        return true
     }
 
     override fun setFlashMode(mode: CameraFlashMode) {
@@ -127,10 +163,12 @@ internal class SequentialCaptureEngine(
 
     override suspend fun capture(onStep: (Int) -> Unit): DualCaptureOutcome {
         onStep(1)
+        // AUTO always runs back-first; a flipped main panel must move back before the sequence.
+        if (boundPosition != CameraPosition.BACK) bindPosition(CameraPosition.BACK)
         val back = captureBack()
 
         onStep(2)
-        val front = captureFront(withPreview = false)
+        val front = captureFront()
 
         return DualCaptureOutcome(
             back = back,
@@ -140,12 +178,19 @@ internal class SequentialCaptureEngine(
         )
     }
 
-    override suspend fun captureLens(position: CameraPosition): CapturedFrame? =
-        when (position) {
+    override suspend fun captureLens(position: CameraPosition): CapturedFrame? {
+        if (boundPosition != position && !bindPosition(position)) return null
+        return when (position) {
             CameraPosition.BACK -> captureBack()
-            // The manual sequence frames the selfie where it will be composed.
-            CameraPosition.FRONT -> captureFront(withPreview = true)
+            CameraPosition.FRONT -> frontCapture?.captureJpeg(
+                executor = executor,
+                lensFacing = CameraSelector.LENS_FACING_FRONT,
+                timestampSource = frontTimestampSource,
+                timeoutMs = TIER2_TIMEOUT_MS,
+                directory = framesDir,
+            )
         }
+    }
 
     private suspend fun captureBack(): CapturedFrame? = backCapture?.captureJpeg(
         executor = executor,
@@ -159,17 +204,11 @@ internal class SequentialCaptureEngine(
      * Binds the front camera for exactly one frame; any failure degrades to a partial result.
      * Always restores the back preview, even when the capture failed.
      */
-    private suspend fun captureFront(withPreview: Boolean): CapturedFrame? {
+    private suspend fun captureFront(): CapturedFrame? {
         val frontCapture = frontCapture ?: return null
-        val preview = frontPreview.takeIf { withPreview }
         val bound = runCatching {
             provider.unbindAll()
-            if (preview == null) {
-                provider.bindToLifecycle(lifecycleOwner, frontSelector, frontCapture)
-            } else {
-                preview.setSurfaceProvider(secondarySurface)
-                provider.bindToLifecycle(lifecycleOwner, frontSelector, preview, frontCapture)
-            }
+            provider.bindToLifecycle(lifecycleOwner, frontSelector, frontCapture)
         }.isSuccess
 
         val frame = if (bound) {
@@ -193,8 +232,11 @@ internal class SequentialCaptureEngine(
         val capture = backCapture ?: return
         runCatching {
             provider.unbindAll()
-            provider.bindToLifecycle(lifecycleOwner, backSelector, preview, capture)
+            val camera = provider.bindToLifecycle(lifecycleOwner, backSelector, preview, capture)
             preview.setSurfaceProvider(mainSurface)
+            frontPreview?.setSurfaceProvider(secondarySurface)
+            backCamera = camera
+            boundPosition = CameraPosition.BACK
         }
     }
 
@@ -211,6 +253,7 @@ internal class SequentialCaptureEngine(
         frontPreview = null
         frontCapture = null
         backCamera = null
+        boundPosition = CameraPosition.BACK
     }
 
     private companion object {

@@ -158,6 +158,8 @@ class CameraManager internal constructor() : ViewModel() {
 
     /** Re-binds the camera after the gallery closes, restoring attributes untouched by the gallery. */
     internal fun resumeSession() {
+        // Dual owns its own session: a single-camera rebind here would fight the live dual engine.
+        if (_attributes.value.outputType == CameraOutputType.DUAL) return
         val context = context ?: return
         val owner = lifecycleOwner ?: return
         viewModelScope.launch { setup(context, owner) }
@@ -341,8 +343,11 @@ class CameraManager internal constructor() : ViewModel() {
         val lens = chooseLens(state.cameraPosition, target)
 
         // Rebinding mid-recording would interrupt the encoder, so the clip keeps its lens and only
-        // its digital ratio moves.
-        if (lens != null && lens.id != boundLensId && !state.isRecording) {
+        // its digital ratio moves — unless the rebind itself can retain the recording (VideoCapture
+        // still bound), in which case the lens switch goes through (0.5x while recording).
+        val useCasesReady = preview != null && imageCapture != null && videoCapture != null
+        val retainRecording = canRetainRecording(recording != null, useCasesReady)
+        if (lens != null && lens.id != boundLensId && (retainRecording || !state.isRecording)) {
             val previousLensId = boundLensId
             val previousFactor = state.zoomFactor
             val previousError = state.error

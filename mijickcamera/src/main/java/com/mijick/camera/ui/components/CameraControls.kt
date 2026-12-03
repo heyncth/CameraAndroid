@@ -59,7 +59,8 @@ internal fun MijickModeSelector(
 ) {
     val colors = LocalMijickColors.current
     val state = rememberLazyListState()
-    val itemWidth = 84.dp
+    // 64dp keeps all three modes inside the 348dp bottom-bar viewport; 84dp clipped DUAL.
+    val itemWidth = 64.dp
 
     // Only scroll on an actual change, so the user can still swipe the row freely.
     LaunchedEffect(selected, modes) {

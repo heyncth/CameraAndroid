@@ -1,5 +1,6 @@
 package com.mijick.camera.dual.engine
 
+import androidx.camera.core.CameraSelector
 import java.io.File
 import kotlin.math.abs
 
@@ -93,3 +94,10 @@ internal data class DualCaptureOutcome(
     fun shouldWarnDelta(thresholdMs: Long): Boolean =
         tier == DualTier.SEQUENTIAL && deltaTrusted && (deltaMs ?: 0L) > thresholdMs
 }
+
+/** Shared failure projection: the outcome is the source of truth, this only names what was missing. */
+internal fun failuresFor(back: CapturedFrame?, front: CapturedFrame?): List<CaptureFailure> =
+    buildList {
+        if (back == null) add(CaptureFailure(CameraSelector.LENS_FACING_BACK))
+        if (front == null) add(CaptureFailure(CameraSelector.LENS_FACING_FRONT))
+    }

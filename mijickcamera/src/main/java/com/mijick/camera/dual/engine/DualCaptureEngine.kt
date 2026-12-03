@@ -38,10 +38,18 @@ internal interface DualCaptureEngine {
     suspend fun capture(onStep: (Int) -> Unit = {}): DualCaptureOutcome
 
     /**
-     * Captures one camera only, for the manual two-tap sequence. The sequential tier rebinds for the
-     * front camera and restores the back preview afterwards, so the caller does not have to.
+     * Captures one camera only, for the manual two-tap sequence. The caller must have already
+     * shown [position] on the main surface through [bindMain], so no rebind happens here.
      */
     suspend fun captureLens(position: CameraPosition): CapturedFrame?
+
+    /**
+     * Rebinds so the main surface shows [position] live (the manual sequence swaps the main panel
+     * between the two taps, and the flip button swaps it at rest). `false` means the panel stays
+     * on the previous lens. The concurrent tier keeps both cameras live and returns `true` without
+     * doing anything.
+     */
+    suspend fun bindMain(position: CameraPosition): Boolean
 
     fun updateTargetRotation(surfaceRotation: Int)
 

@@ -63,7 +63,7 @@
     <string name="mijick_gallery_cannot_play">Can\u2019t play this video</string>
 
     <!-- Dual photo (docs/dual_photo.md) -->
-    <string name="mijick_dual_selfie_unavailable">Selfie preview needs concurrent cameras</string>
+    <string name="mijick_dual_selfie_unavailable">Preview unavailable</string>
     <string name="mijick_dual_capturing">Capturing %1$d/%2$d</string>
     <string name="mijick_dual_unsupported_title">Dual Photo is not available on this device</string>
     <string name="mijick_dual_unsupported_body">Your device does not allow capturing with the front and back cameras at the same time.</string>
@@ -75,5 +75,5 @@
     <string name="mijick_dual_mode_toggle">Capture mode</string>
     <string name="mijick_dual_mode_auto_state">Automatic: one tap captures both cameras</string>
     <string name="mijick_dual_mode_manual_state">Manual: one tap per camera</string>
-    <string name="mijick_dual_manual_hint">Tap again to capture the selfie</string>
+    <string name="mijick_dual_manual_hint">Tap again to capture the other camera</string>
 </resources>

@@ -121,11 +121,11 @@ private fun MCameraContent(
     LaunchedEffect(cameraGranted, isDual) {
         if (isDual) {
             manager.cancel()
-            // Carry the top-bar preferences in, so toggling grid or flash in Photo/Video keeps working.
+            // Carry the top-bar preferences in, so toggling grid or flash in Photo/Video keeps
+            // working. The dual mirror toggle is dual's own (default off) and is not carried.
             dual.applyPreferences(
                 gridVisible = state.isGridVisible,
                 flashMode = state.flashMode,
-                mirrorSelfie = true,
             )
             // A denied CAMERA permission is reported by the manager itself, as PermissionDenied.
             dual.setup(context, lifecycleOwner)

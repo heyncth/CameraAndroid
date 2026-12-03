@@ -65,6 +65,7 @@ import com.mijick.camera.ui.components.CameraBottomBar
 import com.mijick.camera.ui.components.CameraChromeModel
 import com.mijick.camera.ui.components.CameraTopBar
 import com.mijick.camera.ui.components.GridOverlay
+import com.mijick.camera.ui.screens.gallery.rememberGalleryBitmap
 import kotlin.math.roundToInt
 
 /**
@@ -165,6 +166,9 @@ private fun DualCamera(
     val colors = LocalMijickColors.current
     // A capture in flight owns the shutter; every other control is hidden until it completes.
     val idle = progress == null
+    val galleryState by cameraManager.gallery.state.collectAsStateWithLifecycle()
+    val galleryLoader = cameraManager.gallery.thumbnailLoader()
+    val coverThumbnail = rememberGalleryBitmap(galleryState.cover, galleryLoader, 256)
     val isPortrait = deviceOrientation == DeviceOrientation.PORTRAIT ||
         deviceOrientation == DeviceOrientation.PORTRAIT_UPSIDE_DOWN
     val viewfinderAspect = if (isPortrait) 3f / 4f else 4f / 3f
@@ -193,10 +197,11 @@ private fun DualCamera(
         capture = true,
         zoom = false,
         modes = true,
-        // Gallery hides itself while Dual is active; the single camera session is unbound here.
-        gallery = false,
-        // Swapping needs two live previews: the sequential tier only ever has one.
-        flip = state.tier == DualTier.CONCURRENT,
+        // The gallery overlays this screen; opening it leaves the dual engine bound underneath
+        // (resumeSession skips the single-camera rebind while DUAL is active).
+        gallery = idle && !state.awaitingSecond,
+        // Sequential flip rebinds the one live camera; hidden only while a manual sequence runs.
+        flip = idle && !state.awaitingSecond,
         flash = true,
         light = false,
         grid = true,
@@ -250,9 +255,9 @@ private fun DualCamera(
             onCapture = { manager.capture() },
             onFlip = { manager.swapCameras() },
             onZoom = {},
-            galleryAvailable = false,
-            galleryThumbnail = null,
-            onGalleryClick = {},
+            galleryAvailable = galleryState.isConfigured,
+            galleryThumbnail = coverThumbnail,
+            onGalleryClick = { cameraManager.gallery.open() },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth(),
@@ -276,8 +281,8 @@ private fun PreviewPanel(
         PreviewSurfaceView(
             attach = manager::attachMainPreviewView,
             detach = manager::detachPreviewView,
-            // A front main panel is a selfie: mirror it like every selfie preview.
-            mirror = state.mainIsFront,
+            // Mirror follows the toggle so the preview matches the composed image (WYSIWYG).
+            mirror = state.mainIsFront && state.mirrorSelfie,
             modifier = Modifier.fillMaxSize(),
         )
         // Same top-bar toggle as the camera screen, so the grid button is not a dead control here.
@@ -285,12 +290,11 @@ private fun PreviewPanel(
         SelfiePip(
             manager = manager,
             tier = state.tier,
-            awaitingSecond = state.awaitingSecond,
             bounds = bounds,
             corner = state.pipCorner,
             onCornerChange = manager::setPipCorner,
             // After a swap the PiP holds the back camera, which must not be mirrored.
-            mirror = !state.mainIsFront,
+            mirror = !state.mainIsFront && state.mirrorSelfie,
         )
     }
 }
@@ -334,14 +338,14 @@ private fun PreviewSurfaceView(
  * While dragging the panel follows the finger; on release it snaps to the nearest corner, because an
  * arbitrary position could not be reproduced in the output.
  *
- * The view is mounted for both tiers: on the sequential tier the front preview only binds for the
- * second manual tap, and it needs a surface waiting when it does.
+ * The view is mounted for both tiers. Sequential keeps a placeholder in the panel at all times:
+ * only one camera is ever live, and it lives on the main surface — the PiP is where the composed
+ * selfie will land, not a second preview.
  */
 @Composable
 private fun SelfiePip(
     manager: DualPhotoManager,
     tier: DualTier,
-    awaitingSecond: Boolean,
     bounds: PanelRect,
     corner: PipCorner,
     onCornerChange: (PipCorner) -> Unit,
@@ -398,13 +402,13 @@ private fun SelfiePip(
             mirror = mirror,
             modifier = Modifier.fillMaxSize(),
         )
-        if (tier == DualTier.SEQUENTIAL && !awaitingSecond) {
+        if (tier == DualTier.SEQUENTIAL) {
             SelfiePlaceholder()
         }
     }
 }
 
-/** Sequential tier before the second tap: the front camera is not open yet, so the panel is static. */
+/** Sequential tier: only one camera is ever live and it owns the main surface, so the PiP is static. */
 @Composable
 private fun SelfiePlaceholder() {
     val colors = LocalMijickColors.current

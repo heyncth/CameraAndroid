@@ -14,8 +14,8 @@ import java.io.File
 /**
  * Unit tests for the pure parts of `docs/dual_photo.md` §5.1, §6.3, §7.1–§7.2.
  *
- * Nothing here touches a device: the capability decision table, the concurrent pair selector, the
- * delta policy and the composition geometry are all plain values.
+ * Nothing here touches a device: the capability decision table, the delta policy and the
+ * composition geometry are all plain values.
  */
 class DualPhotoTest {
 
@@ -58,137 +58,11 @@ class DualPhotoTest {
         )
     }
 
-    @Test
-    fun `concurrent pair wins when the api is available`() {
-        val pair = CameraRef("3", LensFacing.FRONT) to CameraRef("0", LensFacing.BACK)
-        assertEquals(
-            DualCapability.Concurrent("3", "0"),
-            DualCapabilityDetector.decideCapability(
-                hasFront = true,
-                hasBack = true,
-                frontId = "1",
-                backId = "0",
-                concurrentApiAvailable = true,
-                concurrentPair = pair,
-            ),
-        )
-    }
-
-    @Test
-    fun `concurrent pair is ignored below api 30`() {
-        val pair = CameraRef("3", LensFacing.FRONT) to CameraRef("0", LensFacing.BACK)
-        assertEquals(
-            DualCapability.SequentialOnly("1", "0"),
-            DualCapabilityDetector.decideCapability(
-                hasFront = true,
-                hasBack = true,
-                frontId = "1",
-                backId = "0",
-                concurrentApiAvailable = false,
-                concurrentPair = pair,
-            ),
-        )
-    }
-
-    @Test
-    fun `missing camera stays unsupported even with a concurrent pair`() {
-        val pair = CameraRef("3", LensFacing.FRONT) to CameraRef("0", LensFacing.BACK)
-        assertEquals(
-            DualCapability.Unsupported,
-            DualCapabilityDetector.decideCapability(
-                hasFront = false,
-                hasBack = true,
-                frontId = null,
-                backId = "0",
-                concurrentApiAvailable = true,
-                concurrentPair = pair,
-            ),
-        )
-    }
-
-    // ------------------------------------------------- pair selection
-
-    @Test
-    fun `front and back in one combination are selected`() {
-        val pair = DualCapabilityDetector.selectConcurrentPair(
-            listOf(listOf(CameraRef("2", LensFacing.BACK), CameraRef("1", LensFacing.FRONT))),
-        )
-        assertEquals("1", pair?.first?.id)
-        assertEquals("2", pair?.second?.id)
-    }
-
-    @Test
-    fun `back plus back combination is rejected`() {
-        assertNull(
-            DualCapabilityDetector.selectConcurrentPair(
-                listOf(listOf(CameraRef("0", LensFacing.BACK), CameraRef("2", LensFacing.BACK))),
-            ),
-        )
-    }
-
-    @Test
-    fun `other facing is not a substitute`() {
-        assertNull(
-            DualCapabilityDetector.selectConcurrentPair(
-                listOf(listOf(CameraRef("3", LensFacing.OTHER), CameraRef("1", LensFacing.FRONT))),
-            ),
-        )
-    }
-
-    @Test
-    fun `preferred pair wins over provider order`() {
-        val pair = DualCapabilityDetector.selectConcurrentPair(
-            combinations = listOf(
-                listOf(CameraRef("4", LensFacing.BACK), CameraRef("5", LensFacing.FRONT)),
-                listOf(CameraRef("0", LensFacing.BACK), CameraRef("1", LensFacing.FRONT)),
-            ),
-            preferredFrontId = "1",
-            preferredBackId = "0",
-        )
-        assertEquals("1", pair?.first?.id)
-        assertEquals("0", pair?.second?.id)
-    }
-
-    @Test
-    fun `preferred back wins when the front differs`() {
-        val pair = DualCapabilityDetector.selectConcurrentPair(
-            combinations = listOf(
-                listOf(CameraRef("2", LensFacing.BACK), CameraRef("5", LensFacing.FRONT)),
-                listOf(CameraRef("0", LensFacing.BACK), CameraRef("1", LensFacing.FRONT)),
-            ),
-            preferredFrontId = "9",
-            preferredBackId = "0",
-        )
-        assertEquals("0", pair?.second?.id)
-    }
-
-    @Test
-    fun `duplicate facings pick the first of each`() {
-        val pair = DualCapabilityDetector.selectConcurrentPair(
-            listOf(
-                listOf(
-                    CameraRef("0", LensFacing.BACK),
-                    CameraRef("4", LensFacing.BACK),
-                    CameraRef("1", LensFacing.FRONT),
-                ),
-            ),
-        )
-        assertEquals("1", pair?.first?.id)
-        assertEquals("0", pair?.second?.id)
-    }
-
-    @Test
-    fun `empty combination list has no pair`() {
-        assertNull(DualCapabilityDetector.selectConcurrentPair(emptyList()))
-        assertNull(DualCapabilityDetector.selectConcurrentPair(listOf(emptyList())))
-    }
-
     // ------------------------------------------------------------ cache codec
 
     @Test
     fun `capability cache round trips`() {
         val values = listOf(
-            DualCapability.Concurrent("1", "0"),
             DualCapability.SequentialOnly("1", "0"),
             DualCapability.SequentialOnly(null, null),
             DualCapability.Unsupported,
@@ -203,7 +77,6 @@ class DualPhotoTest {
         assertNull(DualCapabilityDetector.decode(""))
         assertNull(DualCapabilityDetector.decode("supported:1:0"))
         assertNull(DualCapabilityDetector.decode("concurrent"))
-        assertNull(DualCapabilityDetector.decode("concurrent\u001F1"))
     }
 
     // ---------------------------------------------------------- outcome policy
