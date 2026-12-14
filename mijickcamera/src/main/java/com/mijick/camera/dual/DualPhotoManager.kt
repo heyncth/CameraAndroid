@@ -54,9 +54,13 @@ sealed interface DualUiState {
         val pipCorner: PipCorner,
         /** Main panel shows the front camera; the PiP holds the back camera. */
         val mainIsFront: Boolean = false,
-        val captureMode: DualCaptureMode = DualCaptureMode.AUTO,
+        val captureMode: DualCaptureMode = DualCaptureMode.MANUAL,
         /** Manual mode: the first frame is held and the next tap captures the other camera. */
         val awaitingSecond: Boolean = false,
+        /** True while the held frame and the live preview have been exchanged by a PiP tap. */
+        val pipSwapped: Boolean = false,
+        /** Frozen first frame shown in a panel while the second capture waits; `null` otherwise. */
+        val pipPreview: Bitmap? = null,
         val captureFailed: Boolean = false,
         val gridVisible: Boolean = true,
         val flashMode: CameraFlashMode = CameraFlashMode.OFF,
@@ -100,11 +104,13 @@ class DualPhotoManager : ViewModel() {
     private var provider: ProcessCameraProvider? = null
     private var engine: DualCaptureEngine? = null
 
-    private var pipCorner: PipCorner = PipCorner.TOP_LEFT
+    private var pipCorner: PipCorner = PipCorner.TOP_RIGHT
     private var mainIsFront: Boolean = false
     /** The lens the main panel showed when the manual sequence started; the panel returns to it. */
     private var step0MainIsFront: Boolean = false
-    private var captureMode: DualCaptureMode = DualCaptureMode.AUTO
+    private var captureMode: DualCaptureMode = DualCaptureMode.MANUAL
+    /** Set by a PiP tap while the second capture waits; cleared when the sequence ends. */
+    private var pipSwapped: Boolean = false
 
     private var gridVisible: Boolean = true
     private var flashMode: CameraFlashMode = CameraFlashMode.OFF
@@ -255,13 +261,15 @@ class DualPhotoManager : ViewModel() {
 
     /**
      * Sequential tier: exactly one lens is bound and the engine parks it on the surface the manager
-     * hands out, so the raw mapping is always the right one.
+     * hands out, so the raw mapping is always the right one. While the second capture waits and the
+     * user tapped the PiP, the surfaces are exchanged so the live camera renders in the PiP.
      */
     private fun syncPreviews() {
         val engine = engine ?: return
         val main = mainPreviewView?.surfaceProvider
         val secondary = secondaryPreviewView?.surfaceProvider
-        engine.attachPreviews(main = main, secondary = secondary)
+        if (pipSwapped && pending != null) engine.attachPreviews(main = secondary, secondary = main)
+        else engine.attachPreviews(main = main, secondary = secondary)
     }
 
     /**
@@ -349,6 +357,19 @@ class DualPhotoManager : ViewModel() {
         }
     }
 
+    /**
+     * Exchanges the held frame and the live preview while the second capture waits. No rebind:
+     * the bound camera is re-pointed at the other surface, the panels swap what they show.
+     * The saved image follows this state — swapped means the second frame lands in the main slot.
+     */
+    fun swapPipDuringWait() {
+        val ready = _state.value as? DualUiState.Ready ?: return
+        if (!ready.awaitingSecond) return
+        pipSwapped = !pipSwapped
+        syncPreviews()
+        publishReady()
+    }
+
     /** Preview/layout snapshot captured before a shutter press, `null` before the first bind. */
     fun readySnapshot(): DualUiState.Ready? = lastReady
 
@@ -367,6 +388,8 @@ class DualPhotoManager : ViewModel() {
             flashMode = flashMode,
             hasFlash = engine?.hasFlash == true,
             mirrorSelfie = mirrorSelfie,
+            pipSwapped = pipSwapped,
+            pipPreview = pending,
         )
         lastReady = ready
         _state.value = ready
@@ -440,6 +463,9 @@ class DualPhotoManager : ViewModel() {
         val first = pending ?: return
         pending = null
         val step0 = step0MainIsFront
+        // A PiP tap during the wait flips which frame lands in the main slot of the saved image.
+        val swapped = pipSwapped
+        pipSwapped = false
         _state.value = DualUiState.Capturing(2, 2)
         captureJob = viewModelScope.launch {
             updateRotation()
@@ -452,7 +478,13 @@ class DualPhotoManager : ViewModel() {
                 mainIsFront = step0
                 syncPreviews()
             }
-            composeAndDeliver(main = first, pip = second, mainIsFrontAtRest = step0)
+            composeAndDeliver(
+                // Save matches the panels during the wait: the frame shown large on the main
+                // panel lands in the main slot of the image.
+                main = if (swapped) first else second,
+                pip = if (swapped) second else first,
+                mainHoldsFront = if (swapped) step0 else !step0,
+            )
         }
     }
 
@@ -468,13 +500,13 @@ class DualPhotoManager : ViewModel() {
 
     /**
      * Composes the combined image, recycles both inputs and hands the result to the collector.
-     * The selfie frame goes to whichever panel shows the front camera at rest, and only that slot
-     * is mirrored (`mirrorSelfie`), matching the single-camera front path.
+     * [mainHoldsFront] says which panel got the front frame, so only that slot is mirrored
+     * (`mirrorSelfie`), matching the single-camera front path.
      */
     private suspend fun composeAndDeliver(
         main: Bitmap?,
         pip: Bitmap?,
-        mainIsFrontAtRest: Boolean = mainIsFront,
+        mainHoldsFront: Boolean = mainIsFront,
     ) {
         syncPreviews()
         if (main == null || pip == null) {
@@ -483,8 +515,8 @@ class DualPhotoManager : ViewModel() {
             publishReady(captureFailed = true)
             return
         }
-        val mirrorMain = mainIsFrontAtRest && mirrorSelfie
-        val mirrorPip = !mainIsFrontAtRest && mirrorSelfie
+        val mirrorMain = mainHoldsFront && mirrorSelfie
+        val mirrorPip = !mainHoldsFront && mirrorSelfie
         val combined = withContext(Dispatchers.Default) {
             val mainBitmap = if (mirrorMain) BitmapTransform.mirror(main) else main
             val pipBitmap = if (mirrorPip) BitmapTransform.mirror(pip) else pip
@@ -554,8 +586,13 @@ class DualPhotoManager : ViewModel() {
     }
 
     private fun recyclePending() {
-        pending?.takeIf { !it.isRecycled }?.recycle()
+        val held = pending
         pending = null
+        pipSwapped = false
+        if (held == null) return
+        // Drop the state's reference first: the UI must never draw a recycled bitmap.
+        if (_state.value is DualUiState.Ready) publishReady()
+        held.takeIf { !it.isRecycled }?.recycle()
     }
 
     private suspend fun awaitProvider(context: Context): ProcessCameraProvider =

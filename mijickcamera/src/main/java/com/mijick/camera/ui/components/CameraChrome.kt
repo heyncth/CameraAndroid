@@ -250,6 +250,8 @@ internal fun CameraBottomBar(
         modifier = modifier.padding(bottom = 44.dp, start = 32.dp, end = 32.dp),
     ) {
         // Zoom presets sit above the mode row, both above the shutter like the platform camera.
+        // The zoom row keeps its 44dp slot even when nothing renders there (Dual has no zoom):
+        // without the reserved height the mode row jumps up whenever the zoom row disappears.
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -258,18 +260,25 @@ internal fun CameraBottomBar(
                 .offset(y = (-104).dp)
                 .fillMaxWidth(),
         ) {
-            if (
-                visibility.zoom &&
-                model.isSessionRunning &&
-                model.zoomPresets.isNotEmpty()
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
             ) {
-                MijickZoomControl(
-                    presets = model.zoomPresets,
-                    factor = model.zoomFactor,
-                    enabled = !model.isFlipping,
-                    onSelect = onZoom,
-                    onFineZoom = onZoom,
-                )
+                if (
+                    visibility.zoom &&
+                    model.isSessionRunning &&
+                    model.zoomPresets.isNotEmpty()
+                ) {
+                    MijickZoomControl(
+                        presets = model.zoomPresets,
+                        factor = model.zoomFactor,
+                        enabled = !model.isFlipping,
+                        onSelect = onZoom,
+                        onFineZoom = onZoom,
+                    )
+                }
             }
             if (visibility.modes && model.isSessionRunning && !model.isRecording) {
                 MijickModeSelector(

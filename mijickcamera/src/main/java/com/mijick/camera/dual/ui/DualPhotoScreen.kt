@@ -1,10 +1,13 @@
 package com.mijick.camera.dual.ui
 
+import android.graphics.Bitmap
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,8 +35,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -278,13 +283,30 @@ private fun PreviewPanel(
             .padding(8.dp),
     ) {
         val bounds = PanelRect(0, 0, constraints.maxWidth, constraints.maxHeight)
+        // A PiP tap during the wait exchanges the held frame and the live preview.
+        val swapped = state.awaitingSecond && state.pipSwapped
+        val mainMirror = (if (swapped) !state.mainIsFront else state.mainIsFront) && state.mirrorSelfie
+        val pipMirror = (if (swapped) state.mainIsFront else !state.mainIsFront) && state.mirrorSelfie
         PreviewSurfaceView(
             attach = manager::attachMainPreviewView,
             detach = manager::detachPreviewView,
             // Mirror follows the toggle so the preview matches the composed image (WYSIWYG).
-            mirror = state.mainIsFront && state.mirrorSelfie,
+            mirror = mainMirror,
             modifier = Modifier.fillMaxSize(),
         )
+        if (swapped) {
+            // The live camera moved into the PiP; the main panel shows the held first frame.
+            state.pipPreview?.let { frame ->
+                Image(
+                    bitmap = frame.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (mainMirror) Modifier.graphicsLayer(scaleX = -1f) else Modifier),
+                )
+            }
+        }
         // Same top-bar toggle as the camera screen, so the grid button is not a dead control here.
         GridOverlay(visible = state.gridVisible, color = LocalMijickColors.current.gridLine)
         SelfiePip(
@@ -293,8 +315,10 @@ private fun PreviewPanel(
             bounds = bounds,
             corner = state.pipCorner,
             onCornerChange = manager::setPipCorner,
-            // After a swap the PiP holds the back camera, which must not be mirrored.
-            mirror = !state.mainIsFront && state.mirrorSelfie,
+            // After a swap the PiP holds the live camera; mirror follows the lens in that slot.
+            mirror = pipMirror,
+            frozen = if (swapped) null else state.pipPreview,
+            onSwap = if (state.awaitingSecond) manager::swapPipDuringWait else null,
         )
     }
 }
@@ -338,9 +362,9 @@ private fun PreviewSurfaceView(
  * While dragging the panel follows the finger; on release it snaps to the nearest corner, because an
  * arbitrary position could not be reproduced in the output.
  *
- * The view is mounted for both tiers. Sequential keeps a placeholder in the panel at all times:
- * only one camera is ever live, and it lives on the main surface — the PiP is where the composed
- * selfie will land, not a second preview.
+ * Sequential keeps a placeholder in the panel at all times: only one camera is ever live, and it
+ * lives on the main surface. While the second capture waits the panel instead shows the frozen
+ * first frame (or, after a tap, the live camera), and a tap on the panel exchanges the two.
  */
 @Composable
 private fun SelfiePip(
@@ -350,10 +374,13 @@ private fun SelfiePip(
     corner: PipCorner,
     onCornerChange: (PipCorner) -> Unit,
     mirror: Boolean,
+    frozen: Bitmap? = null,
+    onSwap: (() -> Unit)? = null,
 ) {
     val colors = LocalMijickColors.current
     val density = LocalDensity.current
     val currentOnCornerChange by rememberUpdatedState(onCornerChange)
+    val currentOnSwap by rememberUpdatedState(onSwap)
     val rect = remember(bounds.width, bounds.height, corner) {
         DualGeometry.pipRect(bounds, corner)
     }
@@ -373,6 +400,15 @@ private fun SelfiePip(
             .clip(shape)
             .background(colors.backgroundSecondary)
             .border(1.dp, Color(0x66FFFFFF), shape)
+            .then(
+                if (onSwap != null) {
+                    Modifier.pointerInput(onSwap) {
+                        detectTapGestures { currentOnSwap?.invoke() }
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .pointerInput(bounds.width, bounds.height, rect) {
                 detectDragGestures(
                     onDragEnd = {
@@ -402,8 +438,16 @@ private fun SelfiePip(
             mirror = mirror,
             modifier = Modifier.fillMaxSize(),
         )
-        if (tier == DualTier.SEQUENTIAL) {
-            SelfiePlaceholder()
+        when {
+            frozen != null -> Image(
+                bitmap = frozen.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (mirror) Modifier.graphicsLayer(scaleX = -1f) else Modifier),
+            )
+            tier == DualTier.SEQUENTIAL -> SelfiePlaceholder()
         }
     }
 }

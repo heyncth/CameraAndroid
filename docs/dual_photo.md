@@ -17,6 +17,15 @@
 > (`mirrorSelfie = false`); previews mirror only when the slot holds the front camera **and** the
 > toggle is on, so preview and composed image match (WYSIWYG). The mirror toggle is dual's own and
 > is not carried over from Photo/Video mode.
+>
+> **Manual-first + PiP interactions (03/12/2026).** Capture mode defaults to MANUAL and the PiP
+> defaults to the top-right corner. While the second capture waits, the PiP shows the frozen first
+> frame instead of the placeholder text; tapping the PiP exchanges the held frame and the live
+> preview (no rebind — the bound camera is re-pointed at the other surface), and the saved image
+> matches the panels during the wait: not swapped → second frame in the main slot, swapped → first
+> frame in the main slot. The mode selector no longer auto-scrolls to centre the selected mode, so
+> the bottom bar never moves when switching Photo/Video/Dual; the selected mode is distinguished by
+> colour only (a bold weight shifted the label vertically on some devices).
 
 ## Tags used throughout this document
 

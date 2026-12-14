@@ -1,7 +1,6 @@
 package com.mijick.camera.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -62,7 +61,8 @@ internal fun MijickModeSelector(
     // 64dp keeps all three modes inside the 348dp bottom-bar viewport; 84dp clipped DUAL.
     val itemWidth = 64.dp
 
-    // Only scroll on an actual change, so the user can still swipe the row freely.
+    // Centre the active mode under the viewfinder; only scrolls on an actual change, so the user
+    // can still swipe the row freely.
     LaunchedEffect(selected, modes) {
         val index = modes.indexOf(selected)
         if (index >= 0) state.animateScrollToItem(index)
@@ -86,11 +86,6 @@ internal fun MijickModeSelector(
                     targetValue = if (active) colors.backgroundInverted else colors.textTertiary,
                     animationSpec = tween(180),
                     label = "modeTint",
-                )
-                val scale by animateFloatAsState(
-                    targetValue = if (active) 1f else 0.92f,
-                    animationSpec = tween(180),
-                    label = "modeScale",
                 )
                 val label = stringResource(
                     when (mode) {
@@ -123,8 +118,10 @@ internal fun MijickModeSelector(
                     Text(
                         text = label,
                         color = tint,
-                        fontSize = (14f * scale).sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 14.sp,
+                        // No weight change: SemiBold renders with different metrics on some
+                        // devices and lifts the selected label above its siblings.
+                        fontWeight = FontWeight.Normal,
                     )
                 }
             }
