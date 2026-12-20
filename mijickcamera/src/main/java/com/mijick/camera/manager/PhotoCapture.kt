@@ -1,6 +1,9 @@
 package com.mijick.camera.manager
 
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -15,24 +18,42 @@ import com.mijick.camera.motion.MotionVideoEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import android.graphics.Bitmap
+
+/** Motion Snapshot delivery events: the still photo arrives first, the MP4 sidecar later. */
+internal sealed interface MotionDelivery {
+    data class Photo(val bitmap: Bitmap, val baseName: String) : MotionDelivery
+    data class Video(val videoUri: Uri, val baseName: String) : MotionDelivery
+}
+
+/** Serializes MP4 encodes so back-to-back shots cannot run two encoders at once. */
+private val motionEncodeMutex = Mutex()
 
 /**
  * Photo capture port of `CameraManager+PhotoOutput.swift`:
  * in-memory buffer, orientation from image info, mirror rule, filter chain, media hand-off.
  *
  * Motion Snapshot (docs/motion_snapshot.md §5): when enabled the shutter opens the engine,
- * the JPEG's `imageInfo.timestamp` anchors the pre-roll, and the pair is delivered once —
- * `onMotionCaptured` on encode success, `onImageCaptured` on any failure (photo never lost).
+ * the JPEG's `imageInfo.timestamp` anchors the pre-roll. The still photo is delivered at once
+ * (`MotionDelivery.Photo`); the post-roll + MP4 encode run in the background and deliver
+ * `MotionDelivery.Video` when done. Any failure keeps the photo — the sidecar is just skipped.
  */
 internal fun CameraManager.takePicture() {
     val imageCapture = this.imageCapture ?: return
-    previewView?.display?.rotation?.let { imageCapture.targetRotation = it }
     val state = attributes.value
+    // One photo capture in flight at a time: a second tap while busy is ignored.
+    if (state.isCapturing) return
+    // A new capture supersedes any stale failure card from the previous attempt.
+    updateError(null)
+    previewView?.display?.rotation?.let { imageCapture.targetRotation = it }
+    val shutterMs = SystemClock.elapsedRealtime()
     // Shutter-moment snapshot: last CaptureResult + current zoom, not a later preview frame.
     val meta = shotMeta()
+    val shotGeneration = photoGeneration.incrementAndGet()
+    update { copy(isCapturing = true, capturePulse = capturePulse + 1) }
     val motionActive = state.isMotionEnabled && state.outputType == CameraOutputType.PHOTO
     val generation = if (motionActive) motion.beginCapture(System.nanoTime()) else null
 
@@ -43,28 +64,38 @@ internal fun CameraManager.takePicture() {
                 val anchorRawNs = image.imageInfo.timestamp
                 val bitmap = try {
                     val raw = image.toBitmap()
-                    val rotated = BitmapTransform.rotate(raw, image.imageInfo.rotationDegrees)
-                    val flipped = if (shouldMirrorOutput()) BitmapTransform.mirror(rotated) else rotated
-                    BitmapTransform.applyFilters(flipped, state.cameraFilters)
+                    val transformed = BitmapTransform.transform(
+                        raw,
+                        image.imageInfo.rotationDegrees,
+                        shouldMirrorOutput(),
+                        state.cameraFilters,
+                    )
+                    if (transformed !== raw) raw.recycle()
+                    transformed
                 } finally {
                     image.close()
                 }
+                // Unlock the shutter as soon as the still is decoded; enhancement is best-effort.
+                update { copy(isCapturing = false) }
 
                 if (generation == null) {
-                    enhanceAndDeliver(bitmap, meta)
+                    enhanceAndDeliver(bitmap, meta, shutterMs, shotGeneration)
                     return
                 }
                 // A stale generation (rebind/cancel/timeout) delivers the photo plain (docs §5).
                 val accepted = motion.onJpeg(generation, anchorRawNs, System.nanoTime())
                 if (!accepted) {
-                    enhanceAndDeliver(bitmap, meta)
+                    enhanceAndDeliver(bitmap, meta, shutterMs, shotGeneration)
                     return
                 }
-                watchPostRoll(generation, bitmap, meta)
+                val baseName = motion.baseName(generation) ?: "capture_${System.currentTimeMillis()}"
+                deliverMotionPhoto(bitmap, baseName, shutterMs)
+                watchPostRoll(generation, baseName)
             }
 
             override fun onError(exception: ImageCaptureException) {
                 if (generation != null) motion.cancelCapture()
+                update { copy(isCapturing = false) }
                 // The session stays alive; only the capture is reported, so the shutter is not
                 // pressed into a silent no-op.
                 updateError(MCameraError.CAPTURE_FAILED)
@@ -74,12 +105,31 @@ internal fun CameraManager.takePicture() {
 }
 
 /**
- * Background auto-enhance (docs/auto_enhance.md) then hand off; timeout or failure keeps the
- * original bitmap. Motion pairs skip this — V1 enhances only plain key photos.
+ * Background auto-enhance then hand off; timeout or failure keeps the original bitmap.
  */
-private fun CameraManager.enhanceAndDeliver(bitmap: Bitmap, meta: ShotMeta) {
+private fun CameraManager.enhanceAndDeliver(
+    bitmap: Bitmap,
+    meta: ShotMeta,
+    shutterMs: Long,
+    shotGeneration: Int,
+) {
     scope.launch {
-        setCapturedMedia(MCameraMedia.of(enhanceKeyPhoto(bitmap, meta)))
+        val enhanced = enhanceKeyPhoto(bitmap, meta)
+        if (shotGeneration != photoGeneration.get()) {
+            // A newer shot superseded this one; drop the late result.
+            if (enhanced !== bitmap) enhanced.recycle()
+            bitmap.recycle()
+            Log.i(TAG, "stale enhance discarded (shot $shotGeneration)")
+            return@launch
+        }
+        // The pre-enhance bitmap has no other owner on this path.
+        if (enhanced !== bitmap) bitmap.recycle()
+        setCapturedMedia(MCameraMedia.of(enhanced))
+        Log.i(
+            TAG,
+            "photo ready: shutter→delivered ${SystemClock.elapsedRealtime() - shutterMs}ms " +
+                "(enhance=${if (enhanced !== bitmap) "applied" else "original"})",
+        )
     }
 }
 
@@ -87,25 +137,32 @@ private suspend fun CameraManager.enhanceKeyPhoto(bitmap: Bitmap, meta: ShotMeta
     AutoEnhancer.enhanceWithTimeout(
         bitmap = bitmap,
         meta = meta,
-        mode = attributes.value.enhanceMode,
         timeoutMs = ENHANCE_TIMEOUT_MS,
     ) ?: bitmap
 
+/** Motion path: the still photo is handed off now; the MP4 follows when the encode finishes. */
+private fun CameraManager.deliverMotionPhoto(bitmap: Bitmap, baseName: String, shutterMs: Long) {
+    val delivered = sendMotionDelivery(MotionDelivery.Photo(bitmap, baseName))
+    Log.i(
+        TAG,
+        "motion photo ready: shutter→delivered=${delivered} " +
+            "${SystemClock.elapsedRealtime() - shutterMs}ms base=$baseName",
+    )
+}
+
 /** Drives the post-roll poll until the engine freezes the data or aborts. */
-private fun CameraManager.watchPostRoll(generation: Int, bitmap: Bitmap, meta: ShotMeta) {
+private fun CameraManager.watchPostRoll(generation: Int, baseName: String) {
     scope.launch {
         while (true) {
             delay(POLL_INTERVAL_MS)
             when (val result = motion.poll(generation, System.nanoTime())) {
                 MotionCaptureEngine.Result.Pending -> Unit
 
-                MotionCaptureEngine.Result.Aborted -> {
-                    setCapturedMedia(MCameraMedia.of(enhanceKeyPhoto(bitmap, meta)))
-                    return@launch
-                }
+                // Photo was already delivered; an abort only skips the MP4 sidecar.
+                MotionCaptureEngine.Result.Aborted -> return@launch
 
                 is MotionCaptureEngine.Result.Ready -> {
-                    deliverMotionPair(generation, bitmap, result.pending)
+                    deliverMotionVideo(result.pending, baseName)
                     return@launch
                 }
             }
@@ -113,30 +170,30 @@ private fun CameraManager.watchPostRoll(generation: Int, bitmap: Bitmap, meta: S
     }
 }
 
-/** Encode-then-deliver: pair on success, plain photo on any encoder failure (docs §P6). */
-private suspend fun CameraManager.deliverMotionPair(
-    generation: Int,
-    bitmap: Bitmap,
-    pending: MotionPending,
-) {
-    val context = context
-    val baseName = motion.baseName(generation)
-    val result = if (context == null || baseName == null) {
-        MotionVideoEncoder.Result.Failed
-    } else {
-        val dir = File(context.cacheDir, "motion").apply { mkdirs() }
-        val file = File(dir, "$baseName.mp4")
-        withContext(Dispatchers.IO) { MotionVideoEncoder().encode(pending, file) }
+/** Encode-then-deliver the sidecar; any encoder failure simply skips it (photo is safe). */
+private suspend fun CameraManager.deliverMotionVideo(pending: MotionPending, baseName: String) {
+    val context = context ?: return
+    val dir = File(context.cacheDir, "motion").apply { mkdirs() }
+    val file = File(dir, "$baseName.mp4")
+    val startedMs = SystemClock.elapsedRealtime()
+    val result = withContext(Dispatchers.IO) {
+        motionEncodeMutex.withLock { MotionVideoEncoder().encode(pending, file) }
     }
     when (result) {
-        is MotionVideoEncoder.Result.Success ->
-            setCapturedMedia(MCameraMedia.of(bitmap, Uri.fromFile(result.file), baseName!!))
+        is MotionVideoEncoder.Result.Success -> {
+            val delivered = sendMotionDelivery(MotionDelivery.Video(Uri.fromFile(result.file), baseName))
+            Log.i(
+                TAG,
+                "motion sidecar ready: encode→delivered=$delivered " +
+                    "${SystemClock.elapsedRealtime() - startedMs}ms base=$baseName",
+            )
+        }
 
-        MotionVideoEncoder.Result.Failed ->
-            setCapturedMedia(MCameraMedia.of(bitmap))
+        MotionVideoEncoder.Result.Failed -> Log.w(TAG, "motion sidecar encode failed; photo kept")
     }
 }
 
+private const val TAG = "PhotoCapture"
 private const val POLL_INTERVAL_MS = 100L
 
 /** Auto-enhance budget per key photo; over budget the original bitmap is delivered. */

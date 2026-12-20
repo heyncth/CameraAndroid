@@ -1,7 +1,6 @@
 package com.mijick.camera.dual.engine
 
 import android.graphics.ImageFormat
-import android.os.SystemClock
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -82,6 +81,5 @@ private fun ImageProxy.toJpegFile(
         timestampNs = imageInfo.timestamp,
         timestampSource = timestampSource,
         lensFacing = lensFacing,
-        callbackElapsedRealtimeNs = SystemClock.elapsedRealtimeNanos(),
     )
 }

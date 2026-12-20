@@ -12,6 +12,8 @@ import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -30,21 +32,22 @@ import com.mijick.camera.core.CameraOutputType
 import com.mijick.camera.core.CameraPosition
 import com.mijick.camera.core.DeviceOrientation
 import com.mijick.camera.core.RecordingTime
-import com.mijick.camera.enhance.EnhanceMode
 import com.mijick.camera.theme.LocalMijickColors
 
 /**
  * Everything the camera bars read, independent of who owns the session.
  *
  * Both the single-camera screen and the dual-photo screen project their own state into this, so one
- * bar implementation serves both and the chrome cannot drift between modes.
+ * bar implementation serves both and the chrome cannot drift between modes. The recording timer is
+ * intentionally absent: it lives in its own leaf composable reading only the seconds state, and
+ * capture pulses stay out of the bar inputs.
  */
+@Immutable
 internal data class CameraChromeModel(
     val outputType: CameraOutputType = CameraOutputType.PHOTO,
     val deviceOrientation: DeviceOrientation = DeviceOrientation.PORTRAIT,
     val isSessionRunning: Boolean = false,
     val isRecording: Boolean = false,
-    val recordingTimeSeconds: Int = 0,
     val isFlipping: Boolean = false,
     val isGridVisible: Boolean = true,
     val flashMode: CameraFlashMode = CameraFlashMode.OFF,
@@ -56,8 +59,8 @@ internal data class CameraChromeModel(
     val canMirror: Boolean = false,
     /** Motion Snapshot sidecar capture on/off (Photo mode only). */
     val isMotionEnabled: Boolean = false,
-    /** VIVID auto-enhance on/off; NATURAL is always on underneath (docs/auto_enhance.md). */
-    val isVivid: Boolean = false,
+    /** A capture is in flight; the shutter is disabled and the spinner overlay shows. */
+    val isCapturing: Boolean = false,
     val zoomPresets: List<Float> = emptyList(),
     val zoomFactor: Float = 1f,
 )
@@ -67,7 +70,6 @@ internal fun CameraManagerAttributes.toChromeModel(): CameraChromeModel = Camera
     deviceOrientation = deviceOrientation,
     isSessionRunning = isSessionRunning,
     isRecording = isRecording,
-    recordingTimeSeconds = recordingTimeSeconds,
     isFlipping = isFlipping,
     isGridVisible = isGridVisible,
     flashMode = flashMode,
@@ -77,7 +79,7 @@ internal fun CameraManagerAttributes.toChromeModel(): CameraChromeModel = Camera
     isMirrored = mirrorOutput,
     canMirror = cameraPosition == CameraPosition.FRONT,
     isMotionEnabled = isMotionEnabled,
-    isVivid = enhanceMode == EnhanceMode.VIVID,
+    isCapturing = isCapturing,
     zoomPresets = zoomPresets,
     zoomFactor = zoomFactor,
 )
@@ -94,7 +96,6 @@ internal data class CameraBarVisibility(
     val grid: Boolean = true,
     val mirror: Boolean = true,
     val motion: Boolean = true,
-    val enhance: Boolean = true,
 )
 
 /** Modes offered by the row, in display order. */
@@ -112,14 +113,13 @@ internal val CameraModes: List<CameraOutputType> = listOf(
 @Composable
 internal fun CameraTopBar(
     model: CameraChromeModel,
+    recordingSeconds: State<Int>,
     iconAngle: Float,
     visibility: CameraBarVisibility,
     onLight: () -> Unit,
-    onGrid: () -> Unit,
-    onMirror: () -> Unit,
     onFlash: () -> Unit,
     onMotion: () -> Unit = {},
-    onEnhance: () -> Unit = {},
+    onSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
     leading: (@Composable () -> Unit)? = null,
 ) {
@@ -135,27 +135,28 @@ internal fun CameraTopBar(
             .padding(top = statusBarPadding, bottom = 8.dp, start = 12.dp, end = 20.dp),
     ) {
         if (model.isRecording) {
-            val time = RecordingTime.format(model.recordingTimeSeconds)
-            val timeLabel = stringResource(R.string.mijick_camera_recording_time, time)
-            Text(
-                text = time,
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .semantics { contentDescription = timeLabel },
+            RecordingTimer(
+                seconds = recordingSeconds,
+                modifier = Modifier.align(Alignment.Center),
             )
         }
 
         if (!model.isRecording) {
-            leading?.let { content ->
-                Box(
-                    modifier = Modifier.align(Alignment.CenterStart),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    content()
-                }
+            // Settings sits at the far left; the mode-specific leading content (Dual pill) follows it.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.align(Alignment.CenterStart),
+            ) {
+                MijickTopButton(
+                    icon = painterResource(R.drawable.mijick_icon_settings),
+                    contentDescription = stringResource(R.string.mijick_camera_settings),
+                    iconTint = colors.backgroundInverted,
+                    backgroundColor = colors.backgroundSecondary,
+                    rotationDegrees = iconAngle,
+                    onClick = onSettings,
+                )
+                leading?.invoke()
             }
 
             Row(
@@ -174,36 +175,6 @@ internal fun CameraTopBar(
                         backgroundColor = colors.backgroundSecondary,
                         rotationDegrees = iconAngle,
                         onClick = onLight,
-                    )
-                }
-                if (visibility.grid) {
-                    MijickTopButton(
-                        icon = painterResource(
-                            if (model.isGridVisible) R.drawable.mijick_icon_grid_on
-                            else R.drawable.mijick_icon_grid_off
-                        ),
-                        contentDescription = stringResource(R.string.mijick_camera_grid),
-                        stateDescription = stringResource(
-                            if (model.isGridVisible) R.string.mijick_camera_grid_on
-                            else R.string.mijick_camera_grid_off
-                        ),
-                        iconTint = colors.backgroundInverted,
-                        backgroundColor = colors.backgroundSecondary,
-                        rotationDegrees = iconAngle,
-                        onClick = onGrid,
-                    )
-                }
-                if (visibility.mirror && model.canMirror) {
-                    MijickTopButton(
-                        icon = painterResource(
-                            if (model.isMirrored) R.drawable.mijick_icon_flip_on
-                            else R.drawable.mijick_icon_flip_off
-                        ),
-                        contentDescription = stringResource(R.string.mijick_camera_mirror),
-                        iconTint = colors.backgroundInverted,
-                        backgroundColor = colors.backgroundSecondary,
-                        rotationDegrees = iconAngle,
-                        onClick = onMirror,
                     )
                 }
                 if (
@@ -229,28 +200,6 @@ internal fun CameraTopBar(
                         backgroundColor = colors.backgroundSecondary,
                         rotationDegrees = iconAngle,
                         onClick = onMotion,
-                    )
-                }
-                if (
-                    visibility.enhance &&
-                    model.outputType == CameraOutputType.PHOTO &&
-                    model.isSessionRunning
-                ) {
-                    MijickTopButton(
-                        icon = painterResource(R.drawable.mijick_icon_vivid),
-                        contentDescription = stringResource(R.string.mijick_camera_vivid),
-                        stateDescription = stringResource(
-                            if (model.isVivid) R.string.mijick_camera_vivid_on
-                            else R.string.mijick_camera_vivid_off
-                        ),
-                        iconTint = if (model.isVivid) {
-                            colors.backgroundYellow
-                        } else {
-                            colors.backgroundInverted
-                        },
-                        backgroundColor = colors.backgroundSecondary,
-                        rotationDegrees = iconAngle,
-                        onClick = onEnhance,
                     )
                 }
                 if (
@@ -283,6 +232,23 @@ internal fun CameraTopBar(
             }
         }
     }
+}
+
+/** Leaf timer: reads only the recording seconds so one tick never recomposes the top bar. */
+@Composable
+private fun RecordingTimer(
+    seconds: State<Int>,
+    modifier: Modifier = Modifier,
+) {
+    val time = RecordingTime.format(seconds.value)
+    val timeLabel = stringResource(R.string.mijick_camera_recording_time, time)
+    Text(
+        text = time,
+        color = MaterialTheme.colorScheme.onBackground,
+        fontSize = 20.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = modifier.semantics { contentDescription = timeLabel },
+    )
 }
 
 /**
@@ -368,6 +334,7 @@ internal fun CameraBottomBar(
                 if (visibility.capture) {
                     MijickCaptureButton(
                         isRecording = model.isRecording,
+                        enabled = !model.isCapturing,
                         accentColor = if (model.outputType == CameraOutputType.VIDEO) {
                             MaterialTheme.colorScheme.error
                         } else {

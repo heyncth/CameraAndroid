@@ -5,27 +5,24 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -46,8 +44,9 @@ import com.mijick.camera.core.ZoomPresets
 import com.mijick.camera.theme.LocalMijickColors
 
 /**
- * Horizontal, scrollable mode row that keeps the active mode under the middle of the viewfinder.
- * Selected mode is white, the rest are gray; tapping a mode scrolls it back to the centre.
+ * Centred mode row. Three fixed-width items already fit the bar, so the row never scrolls or
+ * jumps between Photo / Video / Dual; it only becomes horizontally scrollable at extreme font
+ * scales, where the labels can no longer fit. Selected mode is white, the rest are gray.
  */
 @Composable
 internal fun MijickModeSelector(
@@ -57,30 +56,21 @@ internal fun MijickModeSelector(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalMijickColors.current
-    val state = rememberLazyListState()
     // 64dp keeps all three modes inside the 348dp bottom-bar viewport; 84dp clipped DUAL.
     val itemWidth = 64.dp
+    val scrollable = LocalDensity.current.fontScale > EXTREME_FONT_SCALE
+    val scrollState = rememberScrollState()
 
-    // Centre the active mode under the viewfinder; only scrolls on an actual change, so the user
-    // can still swipe the row freely.
-    LaunchedEffect(selected, modes) {
-        val index = modes.indexOf(selected)
-        if (index >= 0) state.animateScrollToItem(index)
-    }
-
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val sidePadding = ((maxWidth - itemWidth) / 2).coerceAtLeast(0.dp)
-        LazyRow(
-            state = state,
-            contentPadding = PaddingValues(horizontal = sidePadding),
+    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Row(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
+                .then(if (scrollable) Modifier.horizontalScroll(scrollState) else Modifier)
                 .fillMaxWidth()
                 .height(36.dp),
         ) {
-            items(modes.size) { index ->
-                val mode = modes[index]
+            modes.forEach { mode ->
                 val active = mode == selected
                 val tint by animateColorAsState(
                     targetValue = if (active) colors.backgroundInverted else colors.textTertiary,
@@ -128,6 +118,9 @@ internal fun MijickModeSelector(
         }
     }
 }
+
+/** Above this system font scale the three fixed-width labels no longer fit and the row scrolls. */
+private const val EXTREME_FONT_SCALE = 1.3f
 
 /**
  * Zoom preset row built from the device's real lenses (`1x` … `5x`, plus `0.5x` when an ultra-wide

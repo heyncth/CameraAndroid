@@ -1,6 +1,7 @@
 package com.mijick.camera.enhance
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -10,72 +11,70 @@ class EnhanceParamsTest {
 
     @Test
     fun `band edges split at 200_800_1600`() {
-        // <=200 clean: bilateral off.
-        assertEquals(0, EnhanceParams.pick(200, ActiveLens.MAIN_1X, EnhanceMode.NATURAL).bilateralD)
-        assertEquals(5, EnhanceParams.pick(201, ActiveLens.MAIN_1X, EnhanceMode.NATURAL).bilateralD)
-        // 201-800 indoor.
-        assertEquals(5, EnhanceParams.pick(800, ActiveLens.MAIN_1X, EnhanceMode.NATURAL).bilateralD)
-        assertEquals(7, EnhanceParams.pick(801, ActiveLens.MAIN_1X, EnhanceMode.NATURAL).bilateralD)
-        // 801-1600 analog ceiling.
-        assertEquals(7, EnhanceParams.pick(1600, ActiveLens.MAIN_1X, EnhanceMode.NATURAL).bilateralD)
-        // 1601+ digital gain.
-        assertEquals(7, EnhanceParams.pick(1601, ActiveLens.MAIN_1X, EnhanceMode.NATURAL).bilateralD)
-        assertEquals(7, EnhanceParams.pick(3500, ActiveLens.MAIN_1X, EnhanceMode.NATURAL).bilateralD)
+        // <=200 clean: chroma denoise off.
+        assertEquals(0, EnhanceParams.pick(200, ActiveLens.MAIN_1X).chromaDenoiseRadius)
+        assertEquals(0f, EnhanceParams.pick(200, ActiveLens.MAIN_1X).chromaDenoiseEps)
+        // 201-800 indoor: eps 20.
+        assertEquals(6, EnhanceParams.pick(201, ActiveLens.MAIN_1X).chromaDenoiseRadius)
+        assertEquals(20f, EnhanceParams.pick(800, ActiveLens.MAIN_1X).chromaDenoiseEps)
+        // 801-1600 analog ceiling: eps 30.
+        assertEquals(30f, EnhanceParams.pick(801, ActiveLens.MAIN_1X).chromaDenoiseEps)
+        assertEquals(30f, EnhanceParams.pick(1600, ActiveLens.MAIN_1X).chromaDenoiseEps)
+        // 1601+ digital gain: eps 40.
+        assertEquals(40f, EnhanceParams.pick(1601, ActiveLens.MAIN_1X).chromaDenoiseEps)
+        assertEquals(40f, EnhanceParams.pick(3500, ActiveLens.MAIN_1X).chromaDenoiseEps)
     }
 
     @Test
     fun `digital gain band softens sharpening and keeps denoise`() {
-        val digital = EnhanceParams.pick(2000, ActiveLens.DIGITAL_ZOOM, EnhanceMode.NATURAL)
-        val main = EnhanceParams.pick(2000, ActiveLens.MAIN_1X, EnhanceMode.NATURAL)
+        val digital = EnhanceParams.pick(2000, ActiveLens.DIGITAL_ZOOM)
+        val main = EnhanceParams.pick(2000, ActiveLens.MAIN_1X)
         assertEquals(0.08f * 0.65f, digital.unsharpAmount, 1e-6f)
         assertEquals(0.08f, main.unsharpAmount, 1e-6f)
-        // denoise x1.15: 7 -> 8.05 -> rounds to 8 -> forced odd -> 9.
-        assertEquals(9, digital.bilateralD)
-        assertEquals(7, main.bilateralD)
+        // denoise x1.15 on eps: 40 * 1.15 = 46.
+        assertEquals(46f, digital.chromaDenoiseEps, 1e-3f)
+        assertEquals(40f, main.chromaDenoiseEps, 1e-3f)
     }
 
-    // ------------------------------------------------------ natural vs vivid
-
     @Test
-    fun `vivid raises clahe and unsharp and enables color stage`() {
-        val natural = EnhanceParams.pick(400, ActiveLens.MAIN_1X, EnhanceMode.NATURAL)
-        val vivid = EnhanceParams.pick(400, ActiveLens.MAIN_1X, EnhanceMode.VIVID)
-        assertEquals(1.4f, natural.claheClip, 1e-6f)
-        assertEquals(2.2f, vivid.claheClip, 1e-6f)
-        assertEquals(0.20f, natural.unsharpAmount, 1e-6f)
-        assertEquals(0.38f, vivid.unsharpAmount, 1e-6f)
-        assertEquals(0f, natural.vividSaturationBoost, 1e-6f)
-        assertEquals(1f, natural.vividGamma, 1e-6f)
-        assertEquals(0.125f, vivid.vividSaturationBoost, 1e-6f)
-        assertEquals(0.95f, vivid.vividGamma, 1e-6f)
+    fun `default profile is the natural baseline`() {
+        val params = EnhanceParams.pick(400, ActiveLens.MAIN_1X)
+        assertEquals(0.25f, params.sCurveStrength, 1e-6f)
+        assertEquals(0.20f, params.detailGain, 1e-6f)
+        assertEquals(0.14f, params.unsharpAmount, 1e-6f)
+        assertEquals(0.42f, params.toneGammaTarget, 1e-6f)
+        assertEquals(6, params.chromaDenoiseRadius)
+        assertEquals(20f, params.chromaDenoiseEps, 1e-6f)
     }
 
     // -------------------------------------------------------- lens multipliers
 
     @Test
     fun `ultra-wide keeps denoise and softens sharpening`() {
-        val uw = EnhanceParams.pick(400, ActiveLens.UW_05X, EnhanceMode.VIVID)
-        assertEquals(0.38f * 0.85f, uw.unsharpAmount, 1e-6f)
-        assertEquals(5, uw.bilateralD)
+        val uw = EnhanceParams.pick(400, ActiveLens.UW_05X)
+        assertEquals(0.14f * 0.85f, uw.unsharpAmount, 1e-6f)
+        assertEquals(6, uw.chromaDenoiseRadius)
     }
 
     @Test
     fun `main lens is the reference multiplier`() {
-        val main = EnhanceParams.pick(400, ActiveLens.MAIN_1X, EnhanceMode.VIVID)
-        assertEquals(0.38f, main.unsharpAmount, 1e-6f)
-        assertEquals(5, main.bilateralD)
+        val main = EnhanceParams.pick(400, ActiveLens.MAIN_1X)
+        assertEquals(0.14f, main.unsharpAmount, 1e-6f)
+        assertEquals(6, main.chromaDenoiseRadius)
     }
 
     @Test
-    fun `bilateral diameter is always odd when on`() {
-        for (iso in listOf(100, 400, 1200, 2400)) {
-            for (lens in ActiveLens.entries) {
-                val d = EnhanceParams.pick(iso, lens, EnhanceMode.NATURAL).bilateralD
-                if (d != 0) {
-                    assertTrue("d=$d at iso=$iso", d >= 3 && d % 2 == 1)
-                }
-            }
-        }
+    fun `front selfie lightens sharpen and denoise and strengthens cast shift`() {
+        val rear = EnhanceParams.pick(400, ActiveLens.MAIN_1X, isFront = false)
+        val front = EnhanceParams.pick(400, ActiveLens.MAIN_1X, isFront = true)
+        assertEquals(0.14f * 0.85f, front.unsharpAmount, 1e-6f)
+        assertEquals(0.20f * 0.85f, front.detailGain, 1e-6f)
+        assertEquals(5, front.chromaDenoiseRadius)
+        assertEquals(20f * 0.85f, front.chromaDenoiseEps, 1e-3f)
+        assertEquals(EnhanceParams.AWB_STRENGTH_FRONT, front.awbStrength, 1e-6f)
+        assertTrue(front.awbStrength > rear.awbStrength)
+        assertEquals(EnhanceParams.LAB_SHIFT_STRENGTH_FRONT, front.labShiftStrength, 1e-6f)
+        assertTrue(front.labShiftStrength > rear.labShiftStrength)
     }
 
     // ------------------------------------------------------------ lens class
@@ -96,9 +95,70 @@ class EnhanceParamsTest {
         val meta = ShotMeta.missing(1.5f)
         assertEquals(ShotMeta.FALLBACK_ISO, meta.iso)
         assertEquals(ActiveLens.MAIN_1X, meta.lens)
-        // 400 sits in the 201-800 band: bilateral on, moderate sharpening.
-        val params = EnhanceParams.pick(meta.iso, meta.lens, EnhanceMode.NATURAL)
-        assertEquals(5, params.bilateralD)
-        assertEquals(0.20f, params.unsharpAmount, 1e-6f)
+        assertFalse(meta.isFront)
+        val params = EnhanceParams.pick(meta.iso, meta.lens)
+        assertEquals(6, params.chromaDenoiseRadius)
+        assertEquals(0.14f, params.unsharpAmount, 1e-6f)
+    }
+
+    // -------------------------------------------------------------- pure math
+
+    @Test
+    fun `neutral scene gets identity awb gains`() {
+        val meanPow = Math.pow(0.5, EnhanceMath.SHADES_OF_GRAY_P).toFloat()
+        val gains = EnhanceMath.shadesOfGrayGains(
+            floatArrayOf(meanPow, meanPow, meanPow),
+            0.55f,
+            0.80f,
+            1.25f,
+        )
+        assertTrue(EnhanceMath.isIdentityGains(gains))
+    }
+
+    @Test
+    fun `cast gains are damped and clamped for colourful scenes`() {
+        // Strong red cast: red is near saturation while green/blue are almost black.
+        val gains = EnhanceMath.shadesOfGrayGains(
+            floatArrayOf(0.99f, 0.0001f, 0.0001f),
+            0.55f,
+            0.80f,
+            1.25f,
+        )
+        assertEquals(0.80f, gains[0], 1e-6f)
+        assertEquals(1.25f, gains[1], 1e-6f)
+        assertEquals(1.25f, gains[2], 1e-6f)
+        // Damping: a mild cast must stay closer to 1 than an undamped correction.
+        val mild = EnhanceMath.shadesOfGrayGains(
+            floatArrayOf(0.02f, 0.015f, 0.015f),
+            0.55f,
+            0.80f,
+            1.25f,
+        )
+        assertTrue("green gain ${mild[1]}", mild[1] > 1f && mild[1] < 1.25f)
+    }
+
+    @Test
+    fun `lab shift is damped clamped and gated by neutral fraction`() {
+        val shift = EnhanceMath.labShift(120f, 140f, 0.8f, 8f)
+        assertEquals(6.4f, shift[0], 1e-4f)
+        assertEquals(-8f, shift[1], 1e-4f) // (128-140)*0.8 = -9.6 clamped to -8
+        assertTrue(EnhanceMath.shouldApplyLabShift(0.05f, 0.05f))
+        assertFalse(EnhanceMath.shouldApplyLabShift(0.049f, 0.05f))
+        assertFalse(EnhanceMath.shouldApplyLabShift(0f, 0.05f))
+    }
+
+    @Test
+    fun `tone lut is identity for flat image and stretches a real range`() {
+        val flat = EnhanceMath.buildToneLut(128, 128, 128, 0.42, 0.25)
+        assertTrue(flat.indices.all { flat[it] == it })
+
+        val medium = EnhanceMath.buildToneLut(20, 220, 100, 0.42, 0.25)
+        assertEquals(0, medium[0])
+        assertEquals(255, medium[255])
+        assertEquals(0, medium[20])
+        assertEquals(255, medium[220])
+        for (i in 1..255) {
+            assertTrue("LUT must be monotonic at $i", medium[i] >= medium[i - 1])
+        }
     }
 }

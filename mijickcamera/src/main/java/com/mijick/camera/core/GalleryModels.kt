@@ -102,14 +102,30 @@ object GalleryColumns {
     }
 }
 
+/**
+ * Shared `SimpleDateFormat` instances keyed by pattern + locale. `SimpleDateFormat` is not
+ * thread-safe, so both lookup and formatting are synchronized.
+ */
+object DateFormatterCache {
+    private val formatters = HashMap<String, SimpleDateFormat>()
+
+    fun format(pattern: String, takenAtMillis: Long, locale: Locale = Locale.getDefault()): String {
+        val key = "$pattern|${locale.toLanguageTag()}"
+        synchronized(formatters) {
+            val formatter = formatters.getOrPut(key) { SimpleDateFormat(pattern, locale) }
+            return formatter.format(Date(takenAtMillis))
+        }
+    }
+}
+
 /** Month grouping, newest first. API 24-safe (`SimpleDateFormat`, no desugaring). */
 object GalleryGrouping {
 
     fun monthKey(takenAtMillis: Long, locale: Locale = Locale.getDefault()): String =
-        SimpleDateFormat("yyyy-MM", locale).format(Date(takenAtMillis))
+        DateFormatterCache.format("yyyy-MM", takenAtMillis, locale)
 
     fun monthLabel(takenAtMillis: Long, locale: Locale = Locale.getDefault()): String =
-        SimpleDateFormat("LLLL yyyy", locale).format(Date(takenAtMillis))
+        DateFormatterCache.format("LLLL yyyy", takenAtMillis, locale)
 
     fun group(
         items: List<GalleryMedia>,
@@ -122,17 +138,15 @@ object GalleryGrouping {
                 newestById[media.id] = media
             }
         }
-        val keyFormat = SimpleDateFormat("yyyy-MM", locale)
-        val labelFormat = SimpleDateFormat("LLLL yyyy", locale)
         val buckets = LinkedHashMap<String, MutableList<GalleryMedia>>()
         newestById.values.forEach { media ->
-            val key = keyFormat.format(Date(media.takenAtMillis))
+            val key = monthKey(media.takenAtMillis, locale)
             buckets.getOrPut(key) { mutableListOf() }.add(media)
         }
         return buckets.map { (key, bucket) ->
             GalleryGroup(
                 key = key,
-                label = labelFormat.format(Date(bucket.first().takenAtMillis)),
+                label = monthLabel(bucket.first().takenAtMillis, locale),
                 items = bucket,
             )
         }

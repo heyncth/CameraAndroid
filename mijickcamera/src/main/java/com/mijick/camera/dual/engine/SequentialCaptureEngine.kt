@@ -16,18 +16,18 @@ import java.io.File
 import java.util.concurrent.Executor
 
 /**
- * Tier 2: one shutter, two captures in series, for devices without a concurrently bindable pair.
+ * Sequential dual engine: one shutter, two captures in series.
  *
  * Exactly one camera is bound at a time, and the bound camera always owns the main surface
  * ([boundPosition]). The manual sequence and the flip button move that binding between the two
  * lenses through [bindMain]; [captureLens] then fires the shutter on whatever is already bound, so
  * the preview never blanks between the two taps.
  *
- * The automatic path is the old sequence: back capture → bind front → front capture → restore back
- * preview. The front camera gets no live panel outside a manual swap: the PiP stays a placeholder.
+ * The automatic path is: back capture → bind front → front capture → restore back preview. The
+ * front camera gets no live panel outside a manual swap: the PiP stays a placeholder.
  *
  * Capture uses `CAPTURE_MODE_MAXIMIZE_QUALITY` with an aspect-ratio-only selector, so the originals
- * are the largest JPEG the sensor offers rather than the 1440p concurrent ceiling.
+ * are the largest JPEG the sensor offers.
  */
 internal class SequentialCaptureEngine(
     private val provider: ProcessCameraProvider,
@@ -37,8 +37,6 @@ internal class SequentialCaptureEngine(
     private val backId: String?,
     private val executor: Executor,
 ) : DualCaptureEngine {
-
-    override val tier: DualTier = DualTier.SEQUENTIAL
 
     private var rotation: Int = Surface.ROTATION_0
 
@@ -80,13 +78,13 @@ internal class SequentialCaptureEngine(
             .build()
         val capture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-            .setResolutionSelector(ResolutionSelectors.tier2ImageResolutionSelector())
+            .setResolutionSelector(ResolutionSelectors.dualImageResolutionSelector())
             .setTargetRotation(rotation)
             .build()
             .also { it.flashMode = flashMode.toImageCaptureFlashMode() }
         val front = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-            .setResolutionSelector(ResolutionSelectors.tier2ImageResolutionSelector())
+            .setResolutionSelector(ResolutionSelectors.dualImageResolutionSelector())
             .setTargetRotation(rotation)
             .build()
         // Built here, bound only for the manual sequence's second tap.
@@ -173,7 +171,6 @@ internal class SequentialCaptureEngine(
         return DualCaptureOutcome(
             back = back,
             front = front,
-            tier = tier,
             failures = failuresFor(back, front),
         )
     }
@@ -186,7 +183,7 @@ internal class SequentialCaptureEngine(
                 executor = executor,
                 lensFacing = CameraSelector.LENS_FACING_FRONT,
                 timestampSource = frontTimestampSource,
-                timeoutMs = TIER2_TIMEOUT_MS,
+                timeoutMs = DUAL_CAPTURE_TIMEOUT_MS,
                 directory = framesDir,
             )
         }
@@ -196,7 +193,7 @@ internal class SequentialCaptureEngine(
         executor = executor,
         lensFacing = CameraSelector.LENS_FACING_BACK,
         timestampSource = backTimestampSource,
-        timeoutMs = TIER2_TIMEOUT_MS,
+        timeoutMs = DUAL_CAPTURE_TIMEOUT_MS,
         directory = framesDir,
     )
 
@@ -216,7 +213,7 @@ internal class SequentialCaptureEngine(
                 executor = executor,
                 lensFacing = CameraSelector.LENS_FACING_FRONT,
                 timestampSource = frontTimestampSource,
-                timeoutMs = TIER2_TIMEOUT_MS,
+                timeoutMs = DUAL_CAPTURE_TIMEOUT_MS,
                 directory = framesDir,
             )
         } else {
@@ -259,7 +256,7 @@ internal class SequentialCaptureEngine(
     private companion object {
         const val FRAMES_DIRECTORY = "dual_capture"
 
-        /** Locked decision: 5 s for the sequential tier, which includes the camera switch. */
-        const val TIER2_TIMEOUT_MS = 5_000L
+        /** Locked decision: 5 s per frame, which includes the camera switch. */
+        const val DUAL_CAPTURE_TIMEOUT_MS = 5_000L
     }
 }

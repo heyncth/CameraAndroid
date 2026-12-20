@@ -10,10 +10,14 @@
 > original-image saving, the delta/partial flow and the MediaStore writer were **not** built. Where
 > they disagree with §3, §3 wins.
 >
-> **Sequential-only (02/12/2026).** The concurrent tier was removed: `DualCapability` has only
-> `SequentialOnly` / `Unsupported`, one engine (`SequentialCaptureEngine`), and `bindMain` rebinds
-> the single live camera. FR-008's concurrent branch and §5.1–§5.2 are obsolete; the flow diagrams
-> in §3 still read correctly because sequential was always the fallback path. Mirror defaults off
+> **Sequential-only (02/12/2026, code aligned 21/12/2026).** The concurrent tier was removed:
+> `DualCapability` has only `SequentialOnly` / `Unsupported`, one engine
+> (`SequentialCaptureEngine`), and `bindMain` rebinds the single live camera. `DualTier`,
+> `deltaMs`/`deltaTrusted`/`deltaApproximate`/`shouldWarnDelta` and the `tier` field are deleted
+> from code and tests. `DualCapabilityDetector` is a pure check over `cameraIdList` (front + back
+> present) with no `SharedPreferences` cache. The dual executor is single-threaded. FR-008's
+> concurrent branch and §5.1–§5.2 are obsolete; the flow diagrams in §3 still read correctly
+> because sequential was always the fallback path. Mirror defaults off
 > (`mirrorSelfie = false`); previews mirror only when the slot holds the front camera **and** the
 > toggle is on, so preview and composed image match (WYSIWYG). The mirror toggle is dual's own and
 > is not carried over from Photo/Video mode.
@@ -234,8 +238,8 @@ session returns to READY with a failure message. Switching AUTO/MANUAL drops a h
 
 `Preparing` · `Ready` · `Capturing(step, total)` · `Unsupported` · `PermissionDenied`
 
-`Ready` carries everything the chrome renders: tier, PiP corner, which panel is front, capture mode,
-`awaitingSecond`, `captureFailed`, grid / flash / mirror state.
+`Ready` carries everything the chrome renders: PiP corner, which panel is front, capture mode,
+`awaitingSecond`, `captureFailed`, grid / flash / mirror state. There is no tier field.
 
 ---
 
@@ -325,7 +329,10 @@ sealed interface CaptureState {
 
 ### 5.1 Camera Capability Detection
 
-Run **once** when the Dual screen starts; do not re-probe on every app launch.
+> **Current code (21/12/2026):** the concurrent design below is obsolete. `DualCapabilityDetector`
+> is a pure check over the camera id list: a front and a back camera must both exist. It reads no
+> `SharedPreferences`, caches nothing, and never probes a concurrent binding. The snippet below is
+> kept only as historical reference.
 
 ```kotlin
 fun detect(context: Context, provider: ProcessCameraProvider): DualCapability {
@@ -605,7 +612,8 @@ single photo.
 
 ### 8.4 Metadata
 
-`[SHOULD]` Write: `dual_capture_id`, `tier`, `delta_ms`, `layout`, `device_model`.
+`[SHOULD]` Write: `dual_capture_id`, `layout`, `device_model`. (`tier` and `delta_ms` are removed
+with the tier/delta code; no such metadata is written today.)
 
 ### 8.5 Storage & Gallery Integration
 
@@ -764,16 +772,18 @@ Phase 2 → 3 → 5 (capability first, sequentially). Phase 6 in parallel with 5
 
 ### 12.3 Known Limitations
 
-- Concurrent cannot be guaranteed on 100% of Android devices — the OEM HAL decides
-- Tier 2 always has a time delta > 0
-- Concurrent preview may be capped at 720p/1440p even when captures are higher quality
+- Concurrent capture is not implemented; Dual always uses the sequential path
+- Sequential capture always has a time delta > 0 between the two frames
+- The Dual preview uses `PreviewView.ImplementationMode.PERFORMANCE` (SurfaceView); the single
+  preview switches to `COMPATIBLE` only on API 31+ where a preview `RenderEffect` can apply
 - No published device model database — must be measured
 - Tier 3 (burst+flip) and Tier 4 (manual capture) are **removed from scope**
 - Zoom presets and the torch/light controls are hidden while Dual is active: they act on the
   single-camera session, which is unbound. The gallery button stays available: opening it overlays
   Dual, and closing it skips the single-camera rebind while `outputType == DUAL`
-- Swap works on both tiers; the sequential tier rebinds its one live camera (short black frame)
-- Sequential tier: only the main panel is live at any time; the PiP is always a placeholder
+- Swap rebinds the one live camera (short black frame); panel rebinds are serialised and a busy
+  state ignores repeat swap/capture taps while a rebind runs
+- Only the main panel is live at any time; the PiP is a placeholder or the frozen first frame
 - Torch/light is not offered in Dual
 
 ### 12.4 Future Improvements

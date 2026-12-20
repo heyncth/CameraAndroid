@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.util.LruCache
 import com.mijick.camera.core.GalleryMedia
 import com.mijick.camera.core.GalleryMediaKind
@@ -87,25 +88,54 @@ internal class GalleryThumbnailLoader(
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, media.uri)
-            val frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: return null
-            val longest = max(frame.width, frame.height)
-            if (longest <= targetPx || longest == 0) {
-                frame
-            } else {
-                val ratio = targetPx.toFloat() / longest
-                Bitmap.createScaledBitmap(
-                    frame,
-                    (frame.width * ratio).toInt().coerceAtLeast(1),
-                    (frame.height * ratio).toInt().coerceAtLeast(1),
-                    true,
-                ).also { if (it !== frame) frame.recycle() }
-            }
+            // API 27+: decode directly at thumbnail size instead of a full-size frame plus a copy.
+            decodeScaledVideoFrame(retriever, media, targetPx)
+                ?: decodeFullVideoFrame(retriever, targetPx)
         } catch (_: Throwable) {
             null
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    private fun decodeScaledVideoFrame(
+        retriever: MediaMetadataRetriever,
+        media: GalleryMedia,
+        targetPx: Int,
+    ): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
+        val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            ?.toIntOrNull()?.takeIf { it > 0 } ?: media.width
+        val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            ?.toIntOrNull()?.takeIf { it > 0 } ?: media.height
+        if (width <= 0 || height <= 0) return null
+        val longest = max(width, height)
+        val ratio = if (longest > targetPx) targetPx.toFloat() / longest else 1f
+        val targetWidth = (width * ratio).toInt().coerceAtLeast(1)
+        val targetHeight = (height * ratio).toInt().coerceAtLeast(1)
+        return runCatching {
+            retriever.getScaledFrameAtTime(
+                0,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                targetWidth,
+                targetHeight,
+            )
+        }.getOrNull()
+    }
+
+    /** Pre-API 27 fallback (or when the scaled call fails): decode the full frame and scale it. */
+    private fun decodeFullVideoFrame(retriever: MediaMetadataRetriever, targetPx: Int): Bitmap? {
+        val frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            ?: return null
+        val longest = max(frame.width, frame.height)
+        if (longest <= targetPx || longest == 0) return frame
+        val ratio = targetPx.toFloat() / longest
+        return Bitmap.createScaledBitmap(
+            frame,
+            (frame.width * ratio).toInt().coerceAtLeast(1),
+            (frame.height * ratio).toInt().coerceAtLeast(1),
+            true,
+        ).also { if (it !== frame) frame.recycle() }
     }
 
     private companion object {

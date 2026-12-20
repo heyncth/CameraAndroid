@@ -12,12 +12,6 @@ enum class ActiveLens {
     DIGITAL_ZOOM,
 }
 
-/** Which enhancement profile runs on the key photo. NATURAL is always on; VIVID is the toggle. */
-enum class EnhanceMode {
-    NATURAL,
-    VIVID,
-}
-
 /**
  * Capture metadata for one key photo. Snapshot at shutter time in `takePicture()` so the values
  * match the moment the photo was taken, not a later preview frame.
@@ -28,14 +22,16 @@ data class ShotMeta(
     /** `SENSOR_EXPOSURE_TIME` in ns; null when unknown. Carried for logging/tuning. */
     val exposureNs: Long?,
     val lens: ActiveLens,
+    /** Front selfie camera: softer detail, lighter denoise/sharpen, slightly stronger cast fix. */
+    val isFront: Boolean = false,
 ) {
     companion object {
         /** Metadata-miss fallback: the mid ISO band (approved for V1). */
         const val FALLBACK_ISO = 400
 
         /** Snapshot with no CaptureResult yet: fallback ISO + lens from the zoom factor. */
-        fun missing(zoomFactor: Float): ShotMeta =
-            ShotMeta(FALLBACK_ISO, null, classifyLens(zoomFactor))
+        fun missing(zoomFactor: Float, isFront: Boolean = false): ShotMeta =
+            ShotMeta(FALLBACK_ISO, null, classifyLens(zoomFactor), isFront)
 
         /**
          * Zoom factor → lens class. Thresholds mirror `ZoomPresets`: factors below the 0.75

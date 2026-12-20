@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.util.Log
 import android.util.Range
 import android.util.Size
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -33,7 +34,6 @@ import com.mijick.camera.core.CameraClamps
 import com.mijick.camera.core.CameraExposure
 import com.mijick.camera.core.CameraFilter
 import com.mijick.camera.core.CameraFlashMode
-import com.mijick.camera.core.CameraHDRMode
 import com.mijick.camera.core.CameraLightMode
 import com.mijick.camera.core.CameraManagerAttributes
 import com.mijick.camera.core.CameraOutputType
@@ -46,21 +46,25 @@ import com.mijick.camera.core.MCameraMedia
 import com.mijick.camera.core.ZoomPresets
 import com.mijick.camera.core.canRetainRecording
 import com.mijick.camera.core.next
-import com.mijick.camera.enhance.EnhanceMode
 import com.mijick.camera.enhance.ShotMeta
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -74,6 +78,26 @@ class CameraManager internal constructor() : ViewModel() {
 
     private val _attributes = MutableStateFlow(CameraManagerAttributes())
     val attributes: StateFlow<CameraManagerAttributes> = _attributes.asStateFlow()
+
+    /**
+     * Motion Snapshot delivery: photo first, encoded MP4 sidecar later. Buffered so a result that
+     * arrives while the host is stopped (rotation/background) is delivered when collection resumes;
+     * [receiveAsFlow] keeps a single owner, so a result is never replayed to a second collector.
+     */
+    private val motionChannel = Channel<MotionDelivery>(Channel.BUFFERED)
+    internal val motionDeliveries: Flow<MotionDelivery> = motionChannel.receiveAsFlow()
+
+    /** Sends a motion delivery, logging and recycling an undelivered photo bitmap on failure. */
+    internal fun sendMotionDelivery(delivery: MotionDelivery): Boolean {
+        val result = motionChannel.trySend(delivery)
+        if (result.isFailure) {
+            Log.w(TAG, "motion delivery dropped: ${result.exceptionOrNull()}")
+            if (delivery is MotionDelivery.Photo) {
+                delivery.bitmap.takeIf { !it.isRecycled }?.recycle()
+            }
+        }
+        return result.isSuccess
+    }
 
     internal var context: Context? = null
     private var lifecycleOwner: LifecycleOwner? = null
@@ -116,6 +140,12 @@ class CameraManager internal constructor() : ViewModel() {
     }
 
     internal val executor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    /** Monotonic id of the newest photo capture; a late enhance result cannot replace it. */
+    internal val photoGeneration = AtomicInteger(0)
+
+    /** Initial config applies once per ViewModel instance, not on every Activity recreation. */
+    private var configured = false
     internal val gallery: GalleryManager = GalleryManager(
         scope = viewModelScope,
         contextProvider = { context },
@@ -126,6 +156,12 @@ class CameraManager internal constructor() : ViewModel() {
     internal val scope = viewModelScope
     internal var recording: androidx.camera.video.Recording? = null
     internal var tickerJob: Job? = null
+
+    /** In-flight bind. Cancelled by [cancel] and before a new [setup], so late binds cannot steal the provider. */
+    private var setupJob: Job? = null
+
+    /** Invalidates a setup that resumed after [cancel] or a newer [setup]. */
+    private val bindGeneration = AtomicInteger(0)
 
     /** Identifies the current clip so a late Finalize from an older clip cannot clear a newer one. */
     internal var recordingGeneration: Int = 0
@@ -150,24 +186,42 @@ class CameraManager internal constructor() : ViewModel() {
     // ------------------------------------------------------------------ setup
 
     /** Binds CameraX use cases. Requires CAMERA permission already granted by the UI. */
-    suspend fun setup(context: Context, lifecycleOwner: LifecycleOwner) {
+    fun setup(context: Context, lifecycleOwner: LifecycleOwner) {
         if (!hasPermission(context, android.Manifest.permission.CAMERA)) {
             updateError(MCameraError.CAMERA_PERMISSIONS_NOT_GRANTED)
             return
         }
         this.context = context.applicationContext
         this.lifecycleOwner = lifecycleOwner
-        val provider = awaitProvider(context)
-        this.provider = provider
-        collectLenses(provider)
-        refreshZoomPresets()
-        if (!bindUseCases(provider, lifecycleOwner)) return
-        updateError(null)
-        update { copy(isSessionRunning = true) }
-        controls.attachTo(camera)
+        setupJob?.cancel()
+        val generation = bindGeneration.incrementAndGet()
+        setupJob = viewModelScope.launch {
+            val provider = try {
+                awaitProvider(context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (isActive && generation == bindGeneration.get()) {
+                    updateError(MCameraError.CANNOT_SETUP_CAMERA)
+                }
+                return@launch
+            }
+            if (!isActive || generation != bindGeneration.get()) return@launch
+            this@CameraManager.provider = provider
+            collectLenses(provider)
+            refreshZoomPresets()
+            if (!isActive || generation != bindGeneration.get()) return@launch
+            if (!bindUseCases(provider, lifecycleOwner)) return@launch
+            updateError(null)
+            update { copy(isSessionRunning = true) }
+            controls.attachTo(camera)
+        }
     }
 
     fun cancel() {
+        setupJob?.cancel()
+        setupJob = null
+        bindGeneration.incrementAndGet()
         detachCameraStateObserver()
         stopRecordingIfRunning()
         motion.stopAll()
@@ -178,7 +232,14 @@ class CameraManager internal constructor() : ViewModel() {
         this.imageCapture = null
         this.videoCapture = null
         this.imageAnalysis = null
-        update { copy(isSessionRunning = false, isRecording = false, recordingTimeSeconds = 0) }
+        update { copy(isSessionRunning = false, isRecording = false, recordingTimeSeconds = 0, isCapturing = false) }
+    }
+
+    /** Cancels the session and waits for an in-flight bind to finish unwinding. */
+    suspend fun cancelAndJoin() {
+        val job = setupJob
+        cancel()
+        job?.join()
     }
 
     internal fun configureGallery(
@@ -202,6 +263,13 @@ class CameraManager internal constructor() : ViewModel() {
     override fun onCleared() {
         cancel()
         motion.release()
+        motionChannel.close()
+        while (true) {
+            val delivery = motionChannel.tryReceive().getOrNull() ?: break
+            if (delivery is MotionDelivery.Photo) {
+                delivery.bitmap.takeIf { !it.isRecycled }?.recycle()
+            }
+        }
         executor.shutdown()
         super.onCleared()
     }
@@ -223,6 +291,9 @@ class CameraManager internal constructor() : ViewModel() {
         motion.cancelCapture()
 
         val motionBind = state.outputType == CameraOutputType.PHOTO && state.isMotionEnabled
+        // VideoCapture binds only in Video mode: in Photo mode its 16:9 stream changes the HAL
+        // pipeline FOV (preview looks zoomed) and shrinks still JPEGs to 640x480 on some phones.
+        val videoBind = state.outputType == CameraOutputType.VIDEO
         val useCasesReady = preview != null && imageCapture != null && videoCapture != null
         val retainRecording = canRetainRecording(recording != null, useCasesReady)
 
@@ -251,8 +322,8 @@ class CameraManager internal constructor() : ViewModel() {
                 .also { it.flashMode = flashModeFor(state.flashMode) }
 
             if (motionBind) {
-                // Motion ON: the analysis stream replaces VideoCapture (stream budget); Video mode
-                // rebinds without it via setOutputType/setMotionEnabled.
+                // Motion ON: analysis supplies the rolling frames; Video mode rebinds without it
+                // via setOutputType/setMotionEnabled.
                 imageAnalysis = ImageAnalysis.Builder()
                     .setResolutionSelector(ResolutionSelectors.analysisResolutionSelector())
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -268,11 +339,16 @@ class CameraManager internal constructor() : ViewModel() {
                     .build()
             } else {
                 imageAnalysis = null
-                videoCapture = VideoCapture.withOutput(
+            }
+
+            videoCapture = if (videoBind) {
+                VideoCapture.withOutput(
                     Recorder.Builder()
                         .setQualitySelector(QualitySelector.from(Quality.HIGHEST))
                         .build()
                 )
+            } else {
+                null
             }
         }
 
@@ -286,11 +362,8 @@ class CameraManager internal constructor() : ViewModel() {
         val useCases = buildList {
             add(previewUseCase)
             add(imageCaptureUseCase)
-            if (motionBind) {
-                add(imageAnalysis ?: return false)
-            } else {
-                add(videoCapture ?: return false)
-            }
+            if (motionBind) add(imageAnalysis ?: return false)
+            if (videoBind || retainRecording) add(videoCapture ?: return false)
         }
         camera = try {
             provider.bindToLifecycle(owner, selector, *useCases.toTypedArray())
@@ -308,7 +381,8 @@ class CameraManager internal constructor() : ViewModel() {
             if (analysis != null) motion.attachAnalysis(analysis)
             context?.let { motion.startAudio(it) }
         } else {
-            motion.stopAudio()
+            // Motion off / Video / Dual: stop audio and drop stale rolling frames + PCM.
+            motion.stopAll()
         }
         boundOrientation = state.deviceOrientation
         boundLensId = state.zoomLensId ?: defaultLensIds[state.cameraPosition]
@@ -360,10 +434,10 @@ class CameraManager internal constructor() : ViewModel() {
         controls.apply(_attributes.value)
     }
 
-    private fun rebind() {
-        val owner = lifecycleOwner ?: return
-        val provider = provider ?: return
-        bindUseCases(provider, owner)
+    private fun rebind(): Boolean {
+        val owner = lifecycleOwner ?: return false
+        val provider = provider ?: return false
+        return bindUseCases(provider, owner)
     }
 
     // ------------------------------------------------------------- setters
@@ -382,15 +456,21 @@ class CameraManager internal constructor() : ViewModel() {
             }
         }
         // Motion Snapshot is Photo-mode only: leaving Photo forces it off and rebinds so the
-        // analysis stream is swapped back for VideoCapture (docs §1).
+        // analysis stream is released (docs §1).
         val dropMotion = outputType != CameraOutputType.PHOTO && _attributes.value.isMotionEnabled
+        // VideoCapture is bound only in Video mode, so crossing that boundary needs a rebind.
+        val videoChanged = (_attributes.value.outputType == CameraOutputType.VIDEO) !=
+            (outputType == CameraOutputType.VIDEO)
+        val wasDual = _attributes.value.outputType == CameraOutputType.DUAL
         update {
             copy(
                 outputType = outputType,
                 isMotionEnabled = if (outputType == CameraOutputType.PHOTO) this.isMotionEnabled else false,
             )
         }
-        if (dropMotion) rebind()
+        // Entering or leaving Dual is owned by MCamera's sequential hand-off: never rebind a
+        // single-camera session here while the dual engine is releasing or binding.
+        if (outputType != CameraOutputType.DUAL && !wasDual && (dropMotion || videoChanged)) rebind()
     }
 
     /** Motion Snapshot toggle (docs/motion_snapshot.md); only meaningful in Photo mode. */
@@ -400,12 +480,6 @@ class CameraManager internal constructor() : ViewModel() {
         if (enabled && state.outputType != CameraOutputType.PHOTO) return
         update { copy(isMotionEnabled = enabled) }
         rebind()
-    }
-
-    /** Auto-enhance profile (docs/auto_enhance.md); NATURAL is the always-on baseline. */
-    fun setEnhanceMode(enhanceMode: EnhanceMode) {
-        if (_attributes.value.enhanceMode == enhanceMode) return
-        update { copy(enhanceMode = enhanceMode) }
     }
 
     /**
@@ -420,6 +494,7 @@ class CameraManager internal constructor() : ViewModel() {
             iso = if (iso > 0) iso else ShotMeta.FALLBACK_ISO,
             exposureNs = result?.get(CaptureResult.SENSOR_EXPOSURE_TIME),
             lens = ShotMeta.classifyLens(_attributes.value.zoomFactor),
+            isFront = _attributes.value.cameraPosition == CameraPosition.FRONT,
         )
     }
 
@@ -428,18 +503,25 @@ class CameraManager internal constructor() : ViewModel() {
         if (_attributes.value.isFlipping) return
         viewModelScope.launch {
             update { copy(isFlipping = true) }
-            val previousPosition = _attributes.value.cameraPosition
-            val previousError = _attributes.value.error
+            val previousState = _attributes.value
+            val previousPosition = previousState.cameraPosition
+            val previousBoundLensId = boundLensId
             // Lens ids belong to a position, so the zoom selection is dropped before rebinding.
             boundLensId = null
             update { copy(cameraPosition = previousPosition.next(), zoomFactor = 1f, zoomLensId = null) }
             refreshZoomPresets()
-            rebind()
             // FR-008: if the new lens cannot be bound, fall back to the lens we came from.
-            val error = _attributes.value.error
-            if (error != null && error != previousError) {
-                update { copy(cameraPosition = previousPosition) }
-                rebind()
+            if (!rebind()) {
+                boundLensId = previousBoundLensId
+                update {
+                    copy(
+                        cameraPosition = previousPosition,
+                        zoomFactor = previousState.zoomFactor,
+                        zoomLensId = previousState.zoomLensId,
+                    )
+                }
+                refreshZoomPresets()
+                if (rebind()) updateError(null)
             }
             delay(FLIP_ANIMATION_DURATION_MS)
             update { copy(isFlipping = false) }
@@ -469,15 +551,12 @@ class CameraManager internal constructor() : ViewModel() {
         if (lens != null && lens.id != boundLensId && (retainRecording || !state.isRecording)) {
             val previousLensId = boundLensId
             val previousFactor = state.zoomFactor
-            val previousError = state.error
             boundLensId = lens.id
             update { copy(zoomLensId = lens.id) }
-            rebind()
-            val error = _attributes.value.error
-            if (error != null && error != previousError) {
+            if (!rebind()) {
                 boundLensId = previousLensId
                 update { copy(zoomLensId = previousLensId, zoomFactor = previousFactor) }
-                rebind()
+                if (rebind()) updateError(null)
                 return
             }
         }
@@ -659,14 +738,15 @@ class CameraManager internal constructor() : ViewModel() {
     }
 
     fun setFrameRate(frameRate: Int) {
-        val min = MIN_FRAME_RATE
-        val max = MAX_FRAME_RATE
-        update { copy(frameRate = CameraClamps.frameRate(frameRate, min, max)) }
-        applyCamera2Settings()
-    }
-
-    fun setHDRMode(hdrMode: CameraHDRMode) {
-        update { copy(hdrMode = hdrMode) }
+        // Keep the stored rate inside a range the device actually advertises. Without a device
+        // range (no camera yet) fall back to the generic bounds.
+        val chosen = CameraClamps.fpsRange(frameRate, controls.availableFpsRanges())
+        val clamped = if (chosen != null) {
+            frameRate.coerceIn(chosen.start, chosen.endInclusive)
+        } else {
+            CameraClamps.frameRate(frameRate, MIN_FRAME_RATE, MAX_FRAME_RATE)
+        }
+        update { copy(frameRate = clamped) }
         applyCamera2Settings()
     }
 
@@ -707,8 +787,14 @@ class CameraManager internal constructor() : ViewModel() {
         runCatching { camera.cameraControl.startFocusAndMetering(action) }
     }
 
-    /** Applies the fluent initial configuration before the session is bound. */
+    /**
+     * Applies the fluent initial configuration once per ViewModel instance. Activity recreation
+     * calls this again with a fresh config; live state (mode, zoom, flash, motion, grid, filters)
+     * must not be overwritten.
+     */
     internal fun configure(initial: CameraManagerAttributes) {
+        if (configured) return
+        configured = true
         _attributes.update {
             initial.copy(
                 capturedMedia = it.capturedMedia,
@@ -717,11 +803,14 @@ class CameraManager internal constructor() : ViewModel() {
                 isRecording = it.isRecording,
                 recordingTimeSeconds = it.recordingTimeSeconds,
                 isFlipping = it.isFlipping,
+                isCapturing = it.isCapturing,
+                capturePulse = it.capturePulse,
             )
         }
     }
 
     fun setCapturedMedia(media: MCameraMedia?) {
+        if (media != null) updateError(null)
         update { copy(capturedMedia = media) }
     }
 
@@ -777,6 +866,7 @@ class CameraManager internal constructor() : ViewModel() {
         }
 
     companion object {
+        private const val TAG = "CameraManager"
         const val FLIP_ANIMATION_DURATION_MS = 470L
         const val MIN_FRAME_RATE = 5
         const val MAX_FRAME_RATE = 240

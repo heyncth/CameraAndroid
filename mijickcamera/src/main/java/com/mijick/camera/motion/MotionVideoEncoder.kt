@@ -36,12 +36,32 @@ class MotionVideoEncoder {
         data object Failed : Result
     }
 
+    /** Cumulative stage timings and encoder identity for one encode() call. */
+    private class EncodeStats {
+        var jpegDecodeMs = 0L
+        var mirrorMs = 0L
+        var yuvConvertMs = 0L
+        var codecQueueDrainMs = 0L
+        var codecDequeueWaitMs = 0L
+        var audioEncodeMs = 0L
+        var muxMs = 0L
+        var verifyMs = 0L
+        var videoEncoderName = "none"
+        var videoCodecInfoName = "none"
+        var audioEncoderName = "none"
+        var colorFormat = 0
+        var width = 0
+        var height = 0
+        var frameCount = 0
+    }
+
     /**
      * Encodes [pending] into [outFile]. PTS origin is the earliest of the first video frame
      * and the first audio chunk, so both tracks start at ≥ 0 on one timeline.
      */
     fun encode(pending: MotionPending, outFile: File): Result {
         val startedMs = SystemClock.elapsedRealtime()
+        val stats = EncodeStats()
         val videoInput = pending.preFrames + pending.postFrames
         if (videoInput.isEmpty()) {
             outFile.delete()
@@ -54,20 +74,26 @@ class MotionVideoEncoder {
                 pending.postAudio.firstOrNull()?.startSessionNs ?: Long.MAX_VALUE,
             )
             val orientationHint = orientationHintFor(videoInput.first())
-            val videoTrack = encodeVideo(videoInput, originNs) ?: run {
+            val videoTrack = encodeVideo(videoInput, originNs, stats) ?: run {
                 outFile.delete()
                 return Result.Failed
             }
+            val audioStartMs = SystemClock.elapsedRealtime()
             val audioTrack = if (pending.videoOnly) {
                 null
             } else {
-                runCatching { encodeAudio(pending, originNs) }.getOrNull()
+                runCatching { encodeAudio(pending, originNs, stats) }.getOrNull()
             }
+            stats.audioEncodeMs = SystemClock.elapsedRealtime() - audioStartMs
+            val muxStartMs = SystemClock.elapsedRealtime()
             mux(outFile, videoTrack, audioTrack, orientationHint) ?: run {
                 outFile.delete()
                 return Result.Failed
             }
+            stats.muxMs = SystemClock.elapsedRealtime() - muxStartMs
+            val verifyStartMs = SystemClock.elapsedRealtime()
             val durationUs = verify(outFile, videoTrack.lastPtsUs)
+            stats.verifyMs = SystemClock.elapsedRealtime() - verifyStartMs
             if (durationUs == null) {
                 outFile.delete()
                 return Result.Failed
@@ -78,9 +104,21 @@ class MotionVideoEncoder {
             outFile.delete()
             Result.Failed
         } finally {
-            Log.d(
+            val totalMs = SystemClock.elapsedRealtime() - startedMs
+            Log.d(TAG, "encode total=${totalMs}ms frames=${videoInput.size}")
+            Log.i(
                 TAG,
-                "encode total=${SystemClock.elapsedRealtime() - startedMs}ms frames=${videoInput.size}",
+                "encode breakdown: encoder=${stats.videoEncoderName} " +
+                    "codecInfo=${stats.videoCodecInfoName} " +
+                    "colorFormat=${stats.colorFormat}/${colorFormatName(stats.colorFormat)} " +
+                    "size=${stats.width}x${stats.height} frames=${stats.frameCount} " +
+                    "bitrate=$VIDEO_BITRATE fps=$FRAME_RATE " +
+                    "jpegDecodeMs=${stats.jpegDecodeMs} mirrorMs=${stats.mirrorMs} " +
+                    "yuvConvertMs=${stats.yuvConvertMs} " +
+                    "codecQueueDrainMs=${stats.codecQueueDrainMs} " +
+                    "codecDequeueWaitMs=${stats.codecDequeueWaitMs} " +
+                    "audioEncodeMs=${stats.audioEncodeMs} audioEncoder=${stats.audioEncoderName} " +
+                    "muxMs=${stats.muxMs} verifyMs=${stats.verifyMs} totalMs=$totalMs",
             )
         }
     }
@@ -93,14 +131,17 @@ class MotionVideoEncoder {
 
     // ------------------------------------------------------------------- video
 
-    private fun encodeVideo(frames: List<MotionFrame>, originNs: Long): EncodedTrack? {
+    private fun encodeVideo(frames: List<MotionFrame>, originNs: Long, stats: EncodeStats): EncodedTrack? {
         val first = decode(frames.first().jpegBytes) ?: return null
         val width = first.width and 1.inv()
         val height = first.height and 1.inv()
         first.recycle()
         if (width <= 0 || height <= 0) return null
 
-        val codec = createVideoCodec(width, height) ?: return null
+        stats.width = width
+        stats.height = height
+        stats.frameCount = frames.size
+        val codec = createVideoCodec(width, height, stats) ?: return null
         val colorFormat = COLOR_FORMAT
         val samples = mutableListOf<Sample>()
         var outputFormat: MediaFormat? = null
@@ -108,12 +149,21 @@ class MotionVideoEncoder {
         var inputDone = false
         var index = 0
         var aborted = false
+        // Reused across frames: allocating these per frame dominated the encode on the device.
+        val pixels = IntArray(width * height)
+        val yuv = ByteArray(width * height * 3 / 2)
+        var decodeMs = 0L
+        var yuvMs = 0L
+        var loopPrepMs = 0L
+        val startedMs = SystemClock.elapsedRealtime()
         try {
             codec.start()
             val info = MediaCodec.BufferInfo()
             while (true) {
                 if (!inputDone) {
+                    val inWaitStart = SystemClock.elapsedRealtime()
                     val inIndex = codec.dequeueInputBuffer(TIMEOUT_US)
+                    stats.codecDequeueWaitMs += SystemClock.elapsedRealtime() - inWaitStart
                     if (inIndex >= 0) {
                         if (index >= frames.size) {
                             codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -127,15 +177,28 @@ class MotionVideoEncoder {
                                     aborted = true
                                 }
                                 is MotionPts.Result.Accept -> {
+                                    val decodeStart = SystemClock.elapsedRealtime()
                                     val bitmap = decode(frame.jpegBytes)
+                                    val decodeEnd = SystemClock.elapsedRealtime()
+                                    val decodeDelta = decodeEnd - decodeStart
+                                    decodeMs += decodeDelta
+                                    stats.jpegDecodeMs += decodeDelta
                                     if (bitmap == null) {
                                         codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                         inputDone = true
                                         aborted = true
                                     } else {
+                                        val mirrorStart = SystemClock.elapsedRealtime()
                                         val prepared = mirrorIfNeeded(bitmap, frame)
-                                        val yuv = bitmapToYuv(prepared, colorFormat, width, height)
+                                        val mirrorEnd = SystemClock.elapsedRealtime()
+                                        stats.mirrorMs += mirrorEnd - mirrorStart
+                                        bitmapToYuv(prepared, colorFormat, width, height, pixels, yuv)
+                                        val yuvEnd = SystemClock.elapsedRealtime()
+                                        stats.yuvConvertMs += yuvEnd - mirrorEnd
                                         prepared.recycle()
+                                        val prepMs = yuvEnd - decodeStart
+                                        yuvMs += prepMs
+                                        loopPrepMs += prepMs
                                         codec.getInputBuffer(inIndex)?.apply {
                                             clear()
                                             put(yuv)
@@ -149,7 +212,10 @@ class MotionVideoEncoder {
                         }
                     }
                 }
-                when (val outIndex = codec.dequeueOutputBuffer(info, TIMEOUT_US)) {
+                val outWaitStart = SystemClock.elapsedRealtime()
+                val outIndex = codec.dequeueOutputBuffer(info, TIMEOUT_US)
+                stats.codecDequeueWaitMs += SystemClock.elapsedRealtime() - outWaitStart
+                when (outIndex) {
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED ->
                         outputFormat = codec.outputFormat
                     MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
@@ -179,22 +245,55 @@ class MotionVideoEncoder {
         } finally {
             runCatching { codec.stop() }
             runCatching { codec.release() }
+            val elapsed = SystemClock.elapsedRealtime() - startedMs
+            stats.codecQueueDrainMs += (elapsed - loopPrepMs).coerceAtLeast(0L)
+            Log.d(
+                TAG,
+                "video frames=${frames.size} decode=${decodeMs}ms yuv=${yuvMs}ms " +
+                    "codec=${elapsed - decodeMs - yuvMs}ms",
+            )
         }
         if (aborted || samples.isEmpty() || outputFormat == null) return null
         return EncodedTrack(samples, outputFormat, lastPts ?: samples.last().ptsUs)
     }
 
-    private fun createVideoCodec(width: Int, height: Int): MediaCodec? = runCatching {
+    private fun createVideoCodec(width: Int, height: Int, stats: EncodeStats): MediaCodec? = runCatching {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_BIT_RATE, VIDEO_BITRATE)
             setInteger(MediaFormat.KEY_FRAME_RATE, FRAME_RATE)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(MediaFormat.KEY_COLOR_FORMAT, COLOR_FORMAT)
         }
-        MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        stats.colorFormat = COLOR_FORMAT
+        stats.videoEncoderName = codec.name
+        stats.videoCodecInfoName = runCatching { codec.codecInfo.name }.getOrDefault("?")
+        Log.i(
+            TAG,
+            "video encoder selected: name=${codec.name} codecInfo=${stats.videoCodecInfoName} " +
+                "size=${width}x${height} colorFormat=$COLOR_FORMAT/${colorFormatName(COLOR_FORMAT)} " +
+                "bitrate=$VIDEO_BITRATE fps=$FRAME_RATE",
+        )
+        Log.i(
+            TAG,
+            "video encoder color formats: " +
+                runCatching {
+                    codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                        .colorFormats.joinToString(prefix = "[", postfix = "]")
+                }.getOrDefault("?"),
+        )
+        codec.apply {
             configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         }
     }.onFailure { Log.w(TAG, "video codec unavailable", it) }.getOrNull()
+
+    private fun colorFormatName(format: Int): String = when (format) {
+        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar -> "YUV420Planar"
+        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar -> "YUV420SemiPlanar"
+        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface -> "Surface"
+        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible -> "YUV420Flexible"
+        else -> "format_$format"
+    }
 
     // ------------------------------------------------------------------- audio
 
@@ -202,7 +301,7 @@ class MotionVideoEncoder {
      * PCM stream is sequential, so audio PTS advances by chunk duration — immune to
      * timestamp gaps. Returns null when there is nothing to encode.
      */
-    private fun encodeAudio(pending: MotionPending, originNs: Long): EncodedTrack? {
+    private fun encodeAudio(pending: MotionPending, originNs: Long, stats: EncodeStats): EncodedTrack? {
         val chunks = pending.preAudio + pending.postAudio
         if (chunks.isEmpty()) return null
         val format = MediaFormat.createAudioFormat(
@@ -214,6 +313,12 @@ class MotionVideoEncoder {
             setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BITRATE)
         }
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        stats.audioEncoderName = codec.name
+        Log.i(
+            TAG,
+            "audio encoder selected: name=${codec.name} channels=1 sampleRate=${RollingFrameBuffer.DEFAULT_SAMPLE_RATE} " +
+                "bitrate=$AUDIO_BITRATE chunks=${chunks.size}",
+        )
         val samples = mutableListOf<Sample>()
         var outputFormat: MediaFormat? = null
         try {
@@ -361,11 +466,19 @@ class MotionVideoEncoder {
     /**
      * Front-camera frames are stored unmirrored and flipped here; rotation is not done per
      * pixel — it rides in the MP4 orientation hint (`MediaMuxer.setOrientationHint`).
+     * The mirror axis must be chosen in the unrotated (landscape) frame so the rotation hint
+     * lands on a left-right flip in the upright frame, matching the still selfie path
+     * (rotate first, then mirror along display X): for 90/270 hints that is a Y-axis flip.
      * Recycles [source] when a new bitmap is produced.
      */
     private fun mirrorIfNeeded(source: Bitmap, frame: MotionFrame): Bitmap {
         if (!frame.mirrored) return source
-        val matrix = Matrix().apply { postScale(-1f, 1f) }
+        val normalized = ((frame.rotationDegrees % 360) + 360) % 360
+        val matrix = if (normalized == 90 || normalized == 270) {
+            Matrix().apply { postScale(1f, -1f) }
+        } else {
+            Matrix().apply { postScale(-1f, 1f) }
+        }
         val flipped = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
         if (flipped !== source) {
             source.recycle()
@@ -374,38 +487,61 @@ class MotionVideoEncoder {
         return source
     }
 
-    /** BT.601 full-range conversion to the codec's 4:2:0 layout (NV12 or I420). */
-    private fun bitmapToYuv(bitmap: Bitmap, colorFormat: Int, width: Int, height: Int): ByteArray {
-        val pixels = IntArray(width * height)
+    /**
+     * BT.601 full-range conversion to the codec's 4:2:0 layout (NV12 or I420).
+     * Writes into caller-owned [pixels] and [out] buffers, which are reused for every frame.
+     * Width and height are forced even by the caller, so chroma pairs always have both pixels.
+     */
+    private fun bitmapToYuv(
+        bitmap: Bitmap,
+        colorFormat: Int,
+        width: Int,
+        height: Int,
+        pixels: IntArray,
+        out: ByteArray,
+    ) {
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
         val ySize = width * height
         val uvSize = ySize / 4
-        val out = ByteArray(ySize + uvSize * 2)
-        var yIndex = 0
         val planar = colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+        var yIndex = 0
+        var uvIndex = 0
         for (row in 0 until height) {
-            for (col in 0 until width) {
-                val c = pixels[row * width + col]
-                val r = (c shr 16) and 0xFF
-                val g = (c shr 8) and 0xFF
-                val b = c and 0xFF
-                out[yIndex++] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16)
-                    .coerceIn(0, 255).toByte()
-                if (row % 2 == 0 && col % 2 == 0) {
-                    val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
-                    val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
-                    val uv = (row / 2) * (width / 2) + (col / 2)
+            val rowStart = row * width
+            val evenRow = row and 1 == 0
+            var col = 0
+            while (col < width) {
+                val c0 = pixels[rowStart + col]
+                val c1 = pixels[rowStart + col + 1]
+                val r0 = (c0 shr 16) and 0xFF
+                val g0 = (c0 shr 8) and 0xFF
+                val b0 = c0 and 0xFF
+                val r1 = (c1 shr 16) and 0xFF
+                val g1 = (c1 shr 8) and 0xFF
+                val b1 = c1 and 0xFF
+                // Y is always inside [16, 235], so no clamp is needed here.
+                out[yIndex++] = (((66 * r0 + 129 * g0 + 25 * b0 + 128) shr 8) + 16).toByte()
+                out[yIndex++] = (((66 * r1 + 129 * g1 + 25 * b1 + 128) shr 8) + 16).toByte()
+                if (evenRow) {
+                    val r = (r0 + r1) shr 1
+                    val g = (g0 + g1) shr 1
+                    val b = (b0 + b1) shr 1
+                    val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128)
+                        .coerceIn(0, 255).toByte()
+                    val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128)
+                        .coerceIn(0, 255).toByte()
                     if (planar) {
-                        out[ySize + uv] = u
-                        out[ySize + uvSize + uv] = v
+                        out[ySize + uvIndex] = u
+                        out[ySize + uvSize + uvIndex] = v
                     } else {
-                        out[ySize + uv * 2] = u
-                        out[ySize + uv * 2 + 1] = v
+                        out[ySize + uvIndex * 2] = u
+                        out[ySize + uvIndex * 2 + 1] = v
                     }
+                    uvIndex++
                 }
+                col += 2
             }
         }
-        return out
     }
 
     companion object {

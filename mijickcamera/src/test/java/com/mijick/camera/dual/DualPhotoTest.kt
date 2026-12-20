@@ -2,11 +2,9 @@ package com.mijick.camera.dual
 
 import com.mijick.camera.dual.engine.CapturedFrame
 import com.mijick.camera.dual.engine.DualCaptureOutcome
-import com.mijick.camera.dual.engine.DualTier
 import com.mijick.camera.dual.engine.TimestampSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -14,8 +12,8 @@ import java.io.File
 /**
  * Unit tests for the pure parts of `docs/dual_photo.md` §5.1, §6.3, §7.1–§7.2.
  *
- * Nothing here touches a device: the capability decision table, the delta policy and the
- * composition geometry are all plain values.
+ * Nothing here touches a device: the capability decision table and the composition geometry are
+ * plain values.
  */
 class DualPhotoTest {
 
@@ -58,27 +56,6 @@ class DualPhotoTest {
         )
     }
 
-    // ------------------------------------------------------------ cache codec
-
-    @Test
-    fun `capability cache round trips`() {
-        val values = listOf(
-            DualCapability.SequentialOnly("1", "0"),
-            DualCapability.SequentialOnly(null, null),
-            DualCapability.Unsupported,
-        )
-        values.forEach { capability ->
-            assertEquals(capability, DualCapabilityDetector.decode(DualCapabilityDetector.encode(capability)))
-        }
-    }
-
-    @Test
-    fun `unknown cache values are a miss`() {
-        assertNull(DualCapabilityDetector.decode(""))
-        assertNull(DualCapabilityDetector.decode("supported:1:0"))
-        assertNull(DualCapabilityDetector.decode("concurrent"))
-    }
-
     // ---------------------------------------------------------- outcome policy
 
     @Test
@@ -96,83 +73,15 @@ class DualPhotoTest {
         assertTrue(outcome(back = null, front = null).isTotalFailure)
     }
 
-    @Test
-    fun `realtime timestamps give a trusted delta`() {
-        val outcome = outcome(
-            back = frame(0, 1_000_000_000),
-            front = frame(1, 1_030_000_000),
-        )
-        assertTrue(outcome.deltaTrusted)
-        assertFalse(outcome.deltaApproximate)
-        assertEquals(30L, outcome.deltaMs)
-    }
-
-    @Test
-    fun `unknown timestamps fall back to a marked approximate delta`() {
-        val outcome = outcome(
-            back = frame(0, 1_000_000_000, TimestampSource.UNKNOWN, callbackNs = 5_000_000_000),
-            front = frame(1, 2_000_000_000, TimestampSource.UNKNOWN, callbackNs = 5_400_000_000),
-        )
-        assertFalse(outcome.deltaTrusted)
-        assertTrue(outcome.deltaApproximate)
-        assertEquals(400L, outcome.deltaMs)
-    }
-
-    @Test
-    fun `delta needs two frames`() {
-        assertNull(outcome(back = frame(0, 1L), front = null).deltaMs)
-        assertNull(outcome(back = null, front = null).deltaMs)
-    }
-
-    @Test
-    fun `concurrent tier never warns about delta`() {
-        val outcome = outcome(
-            back = frame(0, 1_000_000_000),
-            front = frame(1, 1_900_000_000),
-            tier = DualTier.CONCURRENT,
-        )
-        assertFalse(outcome.shouldWarnDelta(thresholdMs = 300))
-    }
-
-    @Test
-    fun `sequential tier warns when trusted delta exceeds the threshold`() {
-        val slow = outcome(
-            back = frame(0, 1_000_000_000),
-            front = frame(1, 1_900_000_000),
-            tier = DualTier.SEQUENTIAL,
-        )
-        assertTrue(slow.shouldWarnDelta(thresholdMs = 300))
-
-        val fast = outcome(
-            back = frame(0, 1_000_000_000),
-            front = frame(1, 1_100_000_000),
-            tier = DualTier.SEQUENTIAL,
-        )
-        assertFalse(fast.shouldWarnDelta(thresholdMs = 300))
-    }
-
-    @Test
-    fun `untrusted delta never warns even in the sequential tier`() {
-        val outcome = outcome(
-            back = frame(0, 1_000_000_000, TimestampSource.UNKNOWN, callbackNs = 0),
-            front = frame(1, 1_000_000_000, TimestampSource.UNKNOWN, callbackNs = 900_000_000),
-            tier = DualTier.SEQUENTIAL,
-        )
-        assertTrue(outcome.deltaApproximate)
-        assertFalse(outcome.shouldWarnDelta(thresholdMs = 300))
-    }
-
     private fun outcome(
         back: CapturedFrame?,
         front: CapturedFrame?,
-        tier: DualTier = DualTier.CONCURRENT,
-    ): DualCaptureOutcome = DualCaptureOutcome(back = back, front = front, tier = tier)
+    ): DualCaptureOutcome = DualCaptureOutcome(back = back, front = front)
 
     private fun frame(
         lensFacing: Int,
         timestampNs: Long,
         source: TimestampSource = TimestampSource.REALTIME,
-        callbackNs: Long = timestampNs,
     ): CapturedFrame = CapturedFrame(
         file = File("cap_${lensFacing}_$timestampNs.jpg"),
         width = 1920,
@@ -181,7 +90,6 @@ class DualPhotoTest {
         timestampNs = timestampNs,
         timestampSource = source,
         lensFacing = lensFacing,
-        callbackElapsedRealtimeNs = callbackNs,
     )
 
     // ------------------------------------------------------------- geometry

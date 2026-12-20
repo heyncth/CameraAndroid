@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.mijick.camera.core.GalleryMedia
@@ -24,5 +25,8 @@ internal fun rememberGalleryBitmap(
     ) {
         value = if (media != null && loader != null) loader.load(media, targetPx) else null
     }
-    return bitmap?.asImageBitmap()
+    // Keep one wrapper per decoded Bitmap: calling asImageBitmap() on every composition makes a
+    // new instance, which looks like a new thumbnail to consumers (e.g. the gallery button replays
+    // its grow animation on every recomposition).
+    return remember(bitmap) { bitmap?.asImageBitmap() }
 }

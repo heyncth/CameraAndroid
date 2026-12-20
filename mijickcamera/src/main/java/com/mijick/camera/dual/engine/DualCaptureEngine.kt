@@ -12,17 +12,15 @@ internal data class PreviewTargets(
 )
 
 /**
- * Both capture tiers behind one contract. The manager owns state and UI; engines own camera binding
+ * Dual capture behind one contract. The manager owns state and UI; the engine owns camera binding
  * and the shutter sequence.
  */
 internal interface DualCaptureEngine {
 
-    val tier: DualTier
-
     /** Flash unit on the back camera; the only one a still capture can use. */
     val hasFlash: Boolean
 
-    /** Binds the engine's use cases. `false` means the caller must downgrade (or give up). */
+    /** Binds the engine's use cases. `false` means the caller must show the unsupported state. */
     suspend fun bind(): Boolean
 
     /** (Re)attaches preview surfaces. `null` clears that panel; no rebind is performed. */
@@ -31,10 +29,7 @@ internal interface DualCaptureEngine {
     /** Applies to the back capture; the front camera has no flash. Ignored before [bind]. */
     fun setFlashMode(mode: CameraFlashMode)
 
-    /**
-     * Runs one shutter press. [onStep] reports 1-based progress for the sequential tier; concurrent
-     * capture reports a single step because there is no visible gap.
-     */
+    /** Runs one shutter press. [onStep] reports 1-based progress (one step per camera). */
     suspend fun capture(onStep: (Int) -> Unit = {}): DualCaptureOutcome
 
     /**
@@ -46,8 +41,7 @@ internal interface DualCaptureEngine {
     /**
      * Rebinds so the main surface shows [position] live (the manual sequence swaps the main panel
      * between the two taps, and the flip button swaps it at rest). `false` means the panel stays
-     * on the previous lens. The concurrent tier keeps both cameras live and returns `true` without
-     * doing anything.
+     * on the previous lens.
      */
     suspend fun bindMain(position: CameraPosition): Boolean
 
@@ -56,7 +50,7 @@ internal interface DualCaptureEngine {
     fun unbind()
 }
 
-/** One mapping for both engines, so a flash change can never diverge between tiers. */
+/** Single flash-mode mapping shared by every capture path. */
 internal fun CameraFlashMode.toImageCaptureFlashMode(): Int = when (this) {
     CameraFlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
     CameraFlashMode.ON -> ImageCapture.FLASH_MODE_ON

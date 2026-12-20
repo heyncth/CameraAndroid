@@ -66,13 +66,20 @@ internal class MotionSession(
     private var audioThread: Thread? = null
     private var audioRecord: AudioRecord? = null
     private val audioRunning = AtomicBoolean(false)
+    private var audioSessionSeq = 0
+
+    @Volatile
+    private var audioSession = 0
 
     // ------------------------------------------------------------------ clock
 
     /** P1: re-measure the bind offset and rebuild the engine on every bind. */
     fun bindClock(camera: Camera?, realtimeSource: Boolean) {
+        // Stop audio before clearing the shared buffer so no reader writes into the new session.
+        stopAudio()
         synchronized(lock) {
             engine.cancel()
+            buffer.reset()
             activeBaseName = null
             mapper = SessionClockMapper(realtimeSource)
             mapper.bind(SystemClock.elapsedRealtimeNanos() - System.nanoTime())
@@ -186,10 +193,12 @@ internal class MotionSession(
             record.release()
             return false
         }
+        val session = ++audioSessionSeq
+        audioSession = session
         audioRecord = record
         audioRunning.set(true)
         audioThread = Thread({
-            runAudioLoop(record)
+            runAudioLoop(record, session)
         }, "motion-audio").apply {
             isDaemon = true
             start()
@@ -200,12 +209,17 @@ internal class MotionSession(
     fun stopAudio() {
         if (!audioRunning.getAndSet(false)) return
         runCatching { audioRecord?.stop() }
-        audioThread?.interrupt()
+        val thread = audioThread
         audioThread = null
         audioRecord = null
+        thread?.interrupt()
+        if (thread != null && thread !== Thread.currentThread()) {
+            // Wait for the reader to leave insertPcm before the buffer is reset.
+            runCatching { thread.join(AUDIO_STOP_JOIN_MS) }
+        }
     }
 
-    private fun runAudioLoop(record: AudioRecord) {
+    private fun runAudioLoop(record: AudioRecord, session: Int) {
         try {
             record.startRecording()
         } catch (_: Throwable) {
@@ -249,7 +263,7 @@ internal class MotionSession(
         } finally {
             runCatching { record.stop() }
             runCatching { record.release() }
-            audioRunning.set(false)
+            if (audioSession == session) audioRunning.set(false)
         }
     }
 
@@ -258,6 +272,7 @@ internal class MotionSession(
     fun stopAll() {
         cancelCapture()
         stopAudio()
+        synchronized(lock) { buffer.reset() }
     }
 
     fun release() {
@@ -278,5 +293,6 @@ internal class MotionSession(
         private const val CHUNK_SAMPLES = 960 // 20 ms
         private const val CHUNK_BYTES = CHUNK_SAMPLES * 2
         private const val ANCHOR_DEADLINE_NS = 500_000_000L
+        private const val AUDIO_STOP_JOIN_MS = 250L
     }
 }

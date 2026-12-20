@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.mijick.camera.R
+import com.mijick.camera.core.DateFormatterCache
 import com.mijick.camera.core.GalleryMedia
 import com.mijick.camera.core.GalleryMediaKind
 import com.mijick.camera.core.RecordingTime
@@ -82,9 +84,6 @@ import com.mijick.camera.manager.GalleryThumbnailLoader
 import com.mijick.camera.theme.LocalMijickColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /** Full-screen viewer with horizontal paging, bounded zoom and inline video playback. */
 @Composable
@@ -311,14 +310,18 @@ private fun ZoomableImage(
     // Hold-to-play (motion pairs): a press that lasts past the threshold plays the sidecar and
     // suppresses the chrome-toggle tap; a quick press keeps the normal tap behaviour.
     var holdMs by remember(media.id) { mutableLongStateOf(0L) }
+    // Keep the gesture coroutine keyed on media.id only; callbacks update through state.
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnHoldStart by rememberUpdatedState(onHoldStart)
+    val currentOnHoldEnd by rememberUpdatedState(onHoldEnd)
 
     Box(
         modifier = modifier
             .onSizeChanged { container = it }
-            .pointerInput(media.id, onHoldStart, onHoldEnd) {
+            .pointerInput(media.id) {
                 detectTapGestures(
                     onTap = {
-                        if (holdMs < HOLD_THRESHOLD_MS) onTap()
+                        if (holdMs < HOLD_THRESHOLD_MS) currentOnTap()
                     },
                     onDoubleTap = { point ->
                         val next = if (scale > 1f) 1f else 2.5f
@@ -337,7 +340,9 @@ private fun ZoomableImage(
                         }
                     },
                     onPress = {
-                        if (onHoldStart == null || onHoldEnd == null) return@detectTapGestures
+                        val holdStart = currentOnHoldStart
+                        val holdEnd = currentOnHoldEnd
+                        if (holdStart == null || holdEnd == null) return@detectTapGestures
                         holdMs = 0L
                         val start = System.currentTimeMillis()
                         val releasedEarly = withTimeoutOrNull(HOLD_THRESHOLD_MS) {
@@ -347,11 +352,11 @@ private fun ZoomableImage(
                             holdMs = System.currentTimeMillis() - start
                         } else {
                             holdMs = Long.MAX_VALUE
-                            onHoldStart()
+                            holdStart()
                             try {
                                 tryAwaitRelease()
                             } finally {
-                                onHoldEnd()
+                                holdEnd()
                             }
                         }
                     },
@@ -430,10 +435,6 @@ private fun VideoViewerPage(
             prepared = true
             durationMs = if (player.duration > 0) player.duration.toLong() else durationMs
             player.isLooping = false
-            if (active) {
-                videoView.start()
-                playing = true
-            }
         }
         videoView.setOnCompletionListener { playing = false }
         videoView.setOnErrorListener { _, _, _ ->
@@ -447,7 +448,8 @@ private fun VideoViewerPage(
         }
     }
 
-    LaunchedEffect(active) {
+    // One effect owns start/pause, both when the page becomes active and when the clip is ready.
+    LaunchedEffect(active, prepared) {
         if (!prepared) return@LaunchedEffect
         if (active) {
             videoView.start()
@@ -585,6 +587,8 @@ private fun VideoScrubber(
 /** Hold-to-play layer: loops the sidecar MP4 with audio while the photo is held. */
 @Composable
 private fun MotionVideoOverlay(uri: android.net.Uri, modifier: Modifier = Modifier) {
+    // Visible only while held: request audio focus for the sidecar and release it on hide.
+    AudioFocusEffect(active = true)
     val context = LocalContext.current
     // TextureView (not VideoView/SurfaceView): SurfaceView punches a hole behind the Compose
     // hierarchy and renders black on several Huawei builds.
@@ -686,6 +690,5 @@ private const val TAG = "GalleryViewer"
 
 private fun formatViewerDate(takenAtMillis: Long?): String {
     if (takenAtMillis == null) return ""
-    return SimpleDateFormat("d MMMM yyyy 'at' HH:mm", Locale.getDefault())
-        .format(Date(takenAtMillis))
+    return DateFormatterCache.format("d MMMM yyyy 'at' HH:mm", takenAtMillis)
 }

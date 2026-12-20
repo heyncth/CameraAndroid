@@ -2,7 +2,6 @@ package com.mijick.camera
 
 import com.mijick.camera.core.CameraClamps
 import com.mijick.camera.core.CameraFlashMode
-import com.mijick.camera.core.CameraHDRMode
 import com.mijick.camera.core.CameraLightMode
 import com.mijick.camera.core.CameraOutputType
 import com.mijick.camera.core.CameraPosition
@@ -120,11 +119,8 @@ class CameraLogicTest {
         assertEquals(CameraFlashMode.ON, CameraFlashMode.OFF.next())
         assertEquals(CameraFlashMode.AUTO, CameraFlashMode.ON.next())
         assertEquals(CameraFlashMode.OFF, CameraFlashMode.AUTO.next())
-        assertEquals(CameraLightMode.OFF, CameraLightMode.ON.next())
-        assertEquals(CameraHDRMode.ON, CameraHDRMode.OFF.next())
-        assertEquals(CameraHDRMode.AUTO, CameraHDRMode.ON.next())
-        assertEquals(CameraHDRMode.OFF, CameraHDRMode.AUTO.next())
-        assertEquals(CameraOutputType.VIDEO, CameraOutputType.PHOTO.next())
+                assertEquals(CameraLightMode.OFF, CameraLightMode.ON.next())
+        assertEquals(CameraOutputType.VIDEO, CameraOutputType.PHOTO.next())
         assertEquals(CameraOutputType.DUAL, CameraOutputType.VIDEO.next())
         assertEquals(CameraOutputType.PHOTO, CameraOutputType.DUAL.next())
     }

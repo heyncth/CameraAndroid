@@ -26,15 +26,21 @@ object CameraClamps {
     fun frameRate(requested: Int, minFrameRate: Int, maxFrameRate: Int): Int =
         requested.coerceIn(minFrameRate, maxFrameRate)
 
-    /** Clamps an fps range so both bounds stay inside the device-supported range. */
+    /** Picks an fps range the device actually advertises, closest to the requested rate. */
     fun fpsRange(requested: Int, available: List<ClosedRange<Int>>): ClosedRange<Int>? {
         if (available.isEmpty()) return null
         // A fixed range the device advertises beats a wider one it also advertises.
         val exact = available.firstOrNull { it.start == requested && it.endInclusive == requested }
         if (exact != null) return exact
-        val match = available.firstOrNull { requested in it }
-            ?: return available.minByOrNull { it.endInclusive }
-        return match
+        available.firstOrNull { requested in it }?.let { return it }
+        // Out of every advertised band: pick the nearest advertised boundary band.
+        return available.minByOrNull { range ->
+            when {
+                requested < range.start -> range.start - requested
+                requested > range.endInclusive -> requested - range.endInclusive
+                else -> 0
+            }
+        }
     }
 }
 

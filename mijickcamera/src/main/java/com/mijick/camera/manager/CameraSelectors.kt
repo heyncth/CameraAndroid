@@ -93,25 +93,10 @@ internal object ResolutionSelectors {
             .build()
 
     /**
-     * Tier 1 (concurrent): 1440p is the largest JPEG Android guarantees while a second camera also
-     * streams a viewfinder, so asking for more would only produce a silent fallback.
-     */
-    fun tier1ImageResolutionSelector(): ResolutionSelector =
-        ResolutionSelector.Builder()
-            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-            .setResolutionStrategy(
-                ResolutionStrategy(
-                    Size(1920, 1440),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                ),
-            )
-            .build()
-
-    /**
-     * Tier 2 (sequential): no concurrent ceiling applies, so let CameraX pick the largest 4:3 JPEG.
+     * Dual capture: only one camera is bound at a time, so let CameraX pick the largest 4:3 JPEG.
      * Paired with `CAPTURE_MODE_MAXIMIZE_QUALITY`; the actual size is logged, never assumed.
      */
-    fun tier2ImageResolutionSelector(): ResolutionSelector =
+    fun dualImageResolutionSelector(): ResolutionSelector =
         ResolutionSelector.Builder()
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
             .build()

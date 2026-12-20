@@ -49,7 +49,7 @@ Pitch method: physicalSize / array, per axis. UW axes disagree (1.43 vs 1.56 µm
 - **No camera reports `MANUAL_SENSOR`.** Exposure/sensitivity ranges exist, but `SENSOR_EXPOSURE_TIME` / `SENSOR_SENSITIVITY` requests are best-effort (Camera2Controls sets them via `Camera2CameraControl`, `runCatching` swallows rejection). Manual exposure may silently no-op.
 - **RAW capability only on cams 2 and 3** (stream format 32 RAW16 present). Cam 0 lists `availableRawSizes 3968×2976` but has no RAW capability/stream. Cam 1/4 list `availableRawSizes` too, no RAW stream.
 - OIS: only logical cam 0 exposes `[1]` (ON, cannot disable). Physical 2/3/4 and front expose `[0]` (OFF only). OIS on/off cannot be tested through physical cameras.
-- HDR: `CONTROL_VIDEO_HDR_MODE` path in app is API 33+; device is API 29 → dead code here.
+- HDR: the HDR mode/config surface and `CONTROL_VIDEO_HDR_MODE` request path were removed (they were API 33+ no-ops on this API 29 device).
 - All cams: BACKWARD_COMPATIBLE; cam 0 additionally MANUAL_POST_PROCESSING, CONSTRAINED_HIGH_SPEED, LOGICAL_MULTI_CAMERA, DEPTH_OUTPUT. **No RAW_SENSOR / MANUAL_SENSOR / MANUAL_WB on any camera.**
 
 ## Huawei vendor surface
@@ -67,9 +67,9 @@ These are vendor-private keys. Writable only with exact key name + section metad
 - **Camera IDs**: CameraX default — logical 0 (back) / 1 (front). Physical pinning exists: `CameraSelectors.forPosition(position, zoomLensId)` matches `Camera2CameraInfo.cameraId`. Used by zoom presets below 1× only.
 - **Zoom presets** (`ZoomPresets`): lens factors from focal lengths — UW 2.26/4.75 = 0.476 → real `0.5x` lens switch; cam 4 3.95/4.75 = 0.832 ≥ `MAIN_LENS_TOLERANCE 0.75` → collapses to `1x`. Row = `[0.5, 1, 2, 3, 5]`; 2×/3×/5× are digital crop on main. **The 8 MP cam 4 is never selected.**
 - **Formats**: key photo `ImageCapture` JPEG, `CAPTURE_MODE_MINIMIZE_LATENCY`, 4:3 closest-higher than `CameraResolution` target (CIF 352×288 … UHD 3840×2880). Motion frames `ImageAnalysis` YUV_420_888, target HD_720 (960×720), `STRATEGY_KEEP_ONLY_LATEST`. Video `VideoCapture` `Quality.HIGHEST`.
-- **Request keys actually set** (`Camera2Controls`): `CONTROL_AE_MODE`, `SENSOR_EXPOSURE_TIME`, `SENSOR_SENSITIVITY`, `CONTROL_AE_EXPOSURE_COMPENSATION`, `CONTROL_AE_TARGET_FPS_RANGE` (only ranges the device advertised — `(24,24)` exists, so a 24 fps target is representable), `CONTROL_VIDEO_HDR_MODE` (API 33+, no-op on API 29).
+- **Request keys actually set** (`Camera2Controls`): `CONTROL_AE_MODE`, `SENSOR_EXPOSURE_TIME`, `SENSOR_SENSITIVITY`, `CONTROL_AE_EXPOSURE_COMPENSATION`, `CONTROL_AE_TARGET_FPS_RANGE` (only ranges the device advertised — `(24,24)` exists, so a 24 fps target is representable; unsupported rates clamp to the nearest advertised band). HDR is no longer set.
 - **Never set**: `NOISE_REDUCTION_MODE`, `EDGE_MODE`, `TONEMAP_MODE`, `COLOR_CORRECTION_*`, `SCENE_MODE`, `CONTROL_ZOOM_RATIO`, OIS control → HAL defaults apply.
-- **TotalCaptureResult: not reachable in the save path.** `ImageCapture.OnImageCapturedCallback` yields `ImageProxy` only (timestamp + rotation). No per-shot ISO / exposureTime / lensId / AWB gains are captured anywhere. `Camera2Controls` reads characteristics (static ranges), never results. Enhance pipeline wanting shot metadata must add a result-capture hook first.
+- **TotalCaptureResult: now captured for enhancement metadata.** `CameraManager` registers a Camera2 `CaptureCallback` and keeps the latest `TotalCaptureResult`; `shotMeta()` snapshots ISO (`SENSOR_SENSITIVITY`), exposure (`SENSOR_EXPOSURE_TIME`) and lens classification at shutter time, and `PhotoCapture` passes that `ShotMeta` to the enhancer. `CaptureResult` is still not taken from the `ImageCapture` callback itself, and AWB gains are not read. If no result has arrived yet, `ShotMeta.missing()` falls back to a default ISO and the zoom factor.
 
 ## Surprises / limitations
 
@@ -78,8 +78,8 @@ These are vendor-private keys. Writable only with exact key name + section metad
 3. **Cam 4 focal conflict**: 3.95 mm < main 4.75 mm implies *wider*-than-main FOV, contradicting a 2× tele role. `ZoomPresets` already collapses it to 1× ("second rear camera at ~0.76x shows no visible difference"). Either Huawei misreports focal, or this "tele" is not optically 2×. Digital 2× crop is what ships today.
 4. **UW physicalSize vs array mismatch** (9 % per-axis pitch spread): declared 6.6×5.4 mm vs 4608×3456 px can't both be exact. Light math uses width pitch; treat UW pitch as ±5 %.
 5. **Cam 0 `availableRawSizes` without RAW capability/stream** — the tag is a leftover; RAW capture works only on cams 2/3.
-6. **HDR request path dead**: app guards `CONTROL_VIDEO_HDR_MODE` with API 33+; device is API 29.
-7. **No 60 fps photo-AE range** — max fixed photo AE is `(30,30)`; 60/120 exists only via vendor `videoFpsSupported`.
+6. **HDR removed**: the old `CONTROL_VIDEO_HDR_MODE` request path (API 33+ only, dead on API 29) and its config/state fields were deleted.
+7. **No 60 fps photo-AE range** — max fixed photo AE is `(30,30)`; 60/120 exists only via vendor `videoFpsSupported`. Frame-rate requests now clamp to the nearest advertised band only, so 60 fps is never sent.
 8. **Per-shot capture results unavailable** (see above) — no ISO/exposure/lens feedback loop today.
 9. **Vendor post-process keys exist** (`imagePostProcessMode`, `hw-image-denoise`, brightness/saturation/contrast) but are Huawei-private; standard Camera2 path cannot set them.
 

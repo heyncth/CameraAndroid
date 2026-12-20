@@ -6,7 +6,6 @@ import androidx.compose.runtime.Composable
 import com.mijick.camera.core.CameraExposure
 import com.mijick.camera.core.CameraFilter
 import com.mijick.camera.core.CameraFlashMode
-import com.mijick.camera.core.CameraHDRMode
 import com.mijick.camera.core.CameraLightMode
 import com.mijick.camera.core.CameraManagerAttributes
 import com.mijick.camera.core.CameraOutputType
@@ -15,7 +14,6 @@ import com.mijick.camera.core.CameraResolution
 import com.mijick.camera.core.GalleryMediaSource
 import com.mijick.camera.core.MCameraError
 import com.mijick.camera.core.MCameraMedia
-import com.mijick.camera.enhance.EnhanceMode
 import com.mijick.camera.manager.CameraManager
 import com.mijick.camera.manager.GalleryManager
 import com.mijick.camera.ui.screens.DefaultCameraScreen
@@ -53,11 +51,16 @@ data class MCameraConfig(
     val onImageCaptured: (Bitmap, MCameraController) -> Unit = { _, _ -> },
     val onVideoCaptured: (Uri, MCameraController) -> Unit = { _, _ -> },
     /**
-     * Motion Snapshot pair (docs/motion_snapshot.md §6): fires **instead of** [onImageCaptured]
-     * when photo + sidecar MP4 were produced. The String is the shared `capture_<millis>`
-     * basename; hosts that enable motion must implement this or photos are dropped.
+     * Motion Snapshot still photo (docs/motion_snapshot.md §6): fires immediately after the
+     * shutter instead of [onImageCaptured], so the photo is saved without waiting for the MP4.
+     * The String is the shared `capture_<millis>` basename.
      */
-    val onMotionCaptured: (Bitmap, Uri, String, MCameraController) -> Unit = { _, _, _, _ -> },
+    val onMotionPhotoCaptured: (Bitmap, String, MCameraController) -> Unit = { _, _, _ -> },
+    /**
+     * Motion Snapshot sidecar MP4: fires later, when the background encode finishes.
+     * The String is the same basename as [onMotionPhotoCaptured].
+     */
+    val onMotionVideoCaptured: (Uri, String, MCameraController) -> Unit = { _, _, _ -> },
     val closeMCameraAction: () -> Unit = {},
 
     // Initial values (iOS `setCameraOutputType` … `setGridVisibility`)
@@ -70,16 +73,12 @@ data class MCameraConfig(
     val resolution: CameraResolution = CameraResolution.HD_1080,
     val frameRate: Int = 30,
     val cameraExposure: CameraExposure = CameraExposure(),
-    val hdrMode: CameraHDRMode = CameraHDRMode.AUTO,
     val cameraFilters: List<CameraFilter> = emptyList(),
     val mirrorOutput: Boolean = false,
     val gridVisible: Boolean = true,
 
     /** Starts with the Motion Snapshot sidecar capture on (Photo mode only). */
     val motionSnapshotEnabled: Boolean = false,
-
-    /** Key-photo auto-enhance profile (docs/auto_enhance.md); NATURAL is the baseline. */
-    val enhanceMode: EnhanceMode = EnhanceMode.NATURAL,
 
     // iOS `lockCameraInPortraitOrientation`
     val lockInPortrait: Boolean = false,
@@ -100,12 +99,10 @@ data class MCameraConfig(
         resolution = resolution,
         frameRate = frameRate,
         cameraExposure = cameraExposure,
-        hdrMode = hdrMode,
         cameraFilters = cameraFilters,
         mirrorOutput = mirrorOutput,
         isGridVisible = gridVisible,
         isMotionEnabled = motionSnapshotEnabled,
-        enhanceMode = enhanceMode,
         orientationLocked = lockInPortrait,
     )
 }

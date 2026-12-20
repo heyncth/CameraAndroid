@@ -47,8 +47,9 @@ import kotlin.math.roundToInt
 
 /**
  * Port of `CameraView+Bridge.swift`, `CameraView+Grid.swift` and `CameraView+FocusIndicator.swift`.
- * The preview runs in COMPATIBLE (TextureView) mode so a RenderEffect color matrix can be applied
- * on API 31+; below that the preview is unfiltered (documented gap), captured photos always are.
+ * On API 31+ the preview runs in COMPATIBLE (TextureView) mode so a RenderEffect color matrix can
+ * be applied; below API 31 (including HMA-L29 / API 29) a RenderEffect is a no-op, so the preview
+ * uses PERFORMANCE (SurfaceView) mode and filters apply to captured stills only.
  */
 @Composable
 internal fun CameraPreview(
@@ -62,19 +63,35 @@ internal fun CameraPreview(
     val focusScale = remember { Animatable(0f) }
     val colors = LocalMijickColors.current
     val density = LocalDensity.current
+    // Rebuild the RenderEffect only when the filter list changes; zoom ticks, capture pulses and
+    // recording ticks must not allocate a new ColorMatrix / RenderEffect.
+    val previewEffect = remember(state.cameraFilters) {
+        buildPreviewEffect(state.cameraFilters)
+    }
+    val effectState = remember { PreviewEffectState() }
 
     Box(modifier = modifier) {
         AndroidView(
             factory = { context ->
+                effectState.applied = false
+                effectState.effect = null
                 PreviewView(context).apply {
-                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                    implementationMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        PreviewView.ImplementationMode.COMPATIBLE
+                    } else {
+                        PreviewView.ImplementationMode.PERFORMANCE
+                    }
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                     manager.attachPreviewView(this)
                 }
             },
             update = { view ->
                 view.scaleX = if (state.mirrorOutput) -1f else 1f
-                applyPreviewFilter(view, state)
+                if (!effectState.applied || effectState.effect !== previewEffect) {
+                    applyPreviewEffect(view, previewEffect)
+                    effectState.applied = true
+                    effectState.effect = previewEffect
+                }
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -161,19 +178,27 @@ internal fun GridOverlay(visible: Boolean, color: androidx.compose.ui.graphics.C
     }
 }
 
+/** Last RenderEffect applied to the current PreviewView; avoids redundant setRenderEffect calls. */
+private class PreviewEffectState {
+    var applied: Boolean = false
+    // Kept as Any so the API 31 RenderEffect type is not resolved on older devices.
+    var effect: Any? = null
+}
+
 /**
  * Preview filters: iOS runs CIFilter through Metal; Android uses a RenderEffect color matrix,
- * which requires API 31+ and a TextureView-backed preview.
+ * which requires API 31+ and a TextureView-backed preview. Below API 31 this returns null and
+ * filters still apply to captured stills.
  */
-private fun applyPreviewFilter(view: PreviewView, state: CameraManagerAttributes) {
+private fun buildPreviewEffect(filters: List<com.mijick.camera.core.CameraFilter>): Any? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+    if (filters.isEmpty()) return null
+    val matrix = ColorMatrix()
+    filters.forEach { matrix.postConcat(it.colorMatrix()) }
+    return RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(matrix))
+}
+
+private fun applyPreviewEffect(view: PreviewView, effect: Any?) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-    val filters = state.cameraFilters
-    val effect = if (filters.isEmpty()) {
-        null
-    } else {
-        val matrix = ColorMatrix()
-        filters.forEach { matrix.postConcat(it.colorMatrix()) }
-        RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(matrix))
-    }
-    view.setRenderEffect(effect)
+    view.setRenderEffect(effect as RenderEffect?)
 }

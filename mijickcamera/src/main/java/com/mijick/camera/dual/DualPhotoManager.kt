@@ -3,6 +3,7 @@ package com.mijick.camera.dual
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Log
 import android.view.Surface
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -14,20 +15,22 @@ import com.mijick.camera.core.CameraFlashMode
 import com.mijick.camera.core.CameraPosition
 import com.mijick.camera.dual.engine.CapturedFrame
 import com.mijick.camera.dual.engine.DualCaptureEngine
-import com.mijick.camera.dual.engine.DualTier
 import com.mijick.camera.dual.engine.SequentialCaptureEngine
 import com.mijick.camera.manager.BitmapTransform
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -49,8 +52,6 @@ sealed interface DualUiState {
     data object Preparing : DualUiState
 
     data class Ready(
-        /** Tier actually bound, so the UI knows whether the selfie panel can be live. */
-        val tier: DualTier,
         val pipCorner: PipCorner,
         /** Main panel shows the front camera; the PiP holds the back camera. */
         val mainIsFront: Boolean = false,
@@ -79,25 +80,26 @@ sealed interface DualUiState {
 /**
  * Dual Photo state machine.
  *
- * Camera work is delegated to a [DualCaptureEngine]: tier 1 captures both cameras concurrently,
- * tier 2 falls back to a single unbind/rebind cycle. A failed tier-1 bind downgrades silently and
- * rewrites the cached capability, so the device is not probed twice on every launch.
+ * Camera work is delegated to [SequentialCaptureEngine]: one lens is bound at a time and each
+ * shutter sequence captures back/front in series. The capability check is pure and uncached.
  *
- * One shot produces exactly one combined [Bitmap], emitted on [captures]; the two originals are
- * decoded, composed and recycled, so nothing is kept alive after the hand-off.
+ * One shot produces exactly one combined [Bitmap], sent on a buffered channel exposed via
+ * [captures]. The two originals are decoded, composed and recycled, so nothing is kept alive
+ * after the hand-off.
  */
 class DualPhotoManager : ViewModel() {
 
     private val _state = MutableStateFlow<DualUiState>(DualUiState.Preparing)
     val state: StateFlow<DualUiState> = _state.asStateFlow()
 
-    private val _captures = MutableSharedFlow<Bitmap>(extraBufferCapacity = 1)
+    private val captureChannel = Channel<Bitmap>(Channel.BUFFERED)
 
     /**
-     * One combined image per shutter sequence. The bitmap is handed to the collector and is **not**
-     * recycled here; ownership moves to the receiver.
+     * One combined image per shutter sequence. [receiveAsFlow] gives the single host collector
+     * ownership of a delivered bitmap (never recycled here); results stay buffered across
+     * rotation/backgrounding and are drained only when the manager is cleared.
      */
-    val captures: SharedFlow<Bitmap> = _captures.asSharedFlow()
+    val captures: Flow<Bitmap> = captureChannel.receiveAsFlow()
 
     private var context: Context? = null
     private var lifecycleOwner: LifecycleOwner? = null
@@ -125,14 +127,22 @@ class DualPhotoManager : ViewModel() {
     /** In-flight bind. Cancelled when the user leaves Dual, so a late bind cannot steal the provider. */
     private var setupJob: Job? = null
 
+    /** Serializes panel rebinds (swap, mode change, capture steps); never overlaps. */
+    private val panelMutex = Mutex()
+    private var panelJob: Job? = null
+    private val _panelBusy = MutableStateFlow(false)
+
+    /** True while a panel rebind is running; the shutter ignores taps meanwhile. */
+    val panelBusy: StateFlow<Boolean> = _panelBusy.asStateFlow()
+
     /** Last [DualUiState.Ready] snapshot, so the capture overlay can keep the preview visible. */
     private var lastReady: DualUiState.Ready? = null
 
     private var mainPreviewView: PreviewView? = null
     private var secondaryPreviewView: PreviewView? = null
 
-    /** Two threads: tier 1 writes two JPEGs at the same time. */
-    private val executor: ExecutorService = Executors.newFixedThreadPool(2)
+    /** One thread: the sequential engine writes one JPEG at a time. */
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
 
     // ------------------------------------------------------------------ setup
 
@@ -155,17 +165,24 @@ class DualPhotoManager : ViewModel() {
             engine?.unbind()
             engine = null
 
-            val provider = runCatching { awaitProvider(context) }.getOrNull()
+            val provider = try {
+                awaitProvider(context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             if (provider == null) {
-                _state.value = DualUiState.Unsupported
+                if (isActive) _state.value = DualUiState.Unsupported
                 return@launch
             }
+            if (!isActive) return@launch
             this@DualPhotoManager.provider = provider
 
             val capability = DualCapabilityDetector.detect(context)
             val bound = bindEngine(capability, provider, lifecycleOwner)
             if (bound == null) {
-                _state.value = DualUiState.Unsupported
+                if (isActive) _state.value = DualUiState.Unsupported
                 return@launch
             }
             // The user may have left Dual while the bind was running: give the provider back at once
@@ -188,6 +205,9 @@ class DualPhotoManager : ViewModel() {
     fun release() {
         setupJob?.cancel()
         setupJob = null
+        panelJob?.cancel()
+        panelJob = null
+        _panelBusy.value = false
         captureJob?.cancel()
         captureJob = null
         engine?.unbind()
@@ -200,11 +220,21 @@ class DualPhotoManager : ViewModel() {
         _state.value = DualUiState.Preparing
     }
 
-    /** §5.5 "Try again": drop the cached probe and bind from scratch. */
+    /** Releases the session and waits for cancelled binds/captures to finish unwinding. */
+    suspend fun releaseAndJoin() {
+        val setup = setupJob
+        val panel = panelJob
+        val capture = captureJob
+        release()
+        setup?.join()
+        panel?.join()
+        capture?.join()
+    }
+
+    /** "Try again": re-run the pure capability check and bind from scratch. */
     fun retry() {
         val context = context ?: return
         val owner = lifecycleOwner ?: return
-        DualCapabilityDetector.clearCache(context)
         setup(context, owner)
     }
 
@@ -285,6 +315,16 @@ class DualPhotoManager : ViewModel() {
         return true
     }
 
+    /** Serialized panel rebind: marks the manager busy and never overlaps another rebind. */
+    private suspend fun rebindMainPanel(targetIsFront: Boolean): Boolean {
+        _panelBusy.value = true
+        return try {
+            panelMutex.withLock { moveMainPanel(targetIsFront) }
+        } finally {
+            _panelBusy.value = false
+        }
+    }
+
     // --------------------------------------------------------------- controls
 
     /** Preferences carried over when Dual mode is entered, so the top bar does not reset.
@@ -319,16 +359,21 @@ class DualPhotoManager : ViewModel() {
     }
 
     fun setCaptureMode(mode: DualCaptureMode) {
-        if (captureMode == mode) return
+        if (captureMode == mode || _panelBusy.value) return
         captureMode = mode
         // A half-finished sequence belongs to the old mode; it can never be completed.
         val hadPending = pending != null
         recyclePending()
         if (hadPending) {
             // The panel was swapped for the second tap; send it back to the step-0 lens.
-            viewModelScope.launch {
-                moveMainPanel(step0MainIsFront)
-                if (_state.value is DualUiState.Ready) publishReady()
+            panelJob = viewModelScope.launch {
+                try {
+                    if (rebindMainPanel(step0MainIsFront) && _state.value is DualUiState.Ready) {
+                        publishReady()
+                    }
+                } finally {
+                    panelJob = null
+                }
             }
         } else if (_state.value is DualUiState.Ready) {
             publishReady()
@@ -347,13 +392,20 @@ class DualPhotoManager : ViewModel() {
         publishReady()
     }
 
-    /** Swap the main panel and the PiP. Sequential rebinds the one live camera; concurrent just
-     * moves the surfaces. Blocked while a manual sequence holds its first frame. */
+    /** Swap the main panel and the PiP by rebinding the one live camera. Blocked while a manual
+     * sequence holds its first frame or another panel rebind is still running. */
     fun swapCameras() {
         val ready = _state.value as? DualUiState.Ready ?: return
-        if (ready.awaitingSecond) return
-        viewModelScope.launch {
-            if (moveMainPanel(!mainIsFront)) publishReady()
+        if (ready.awaitingSecond || _panelBusy.value) return
+        _panelBusy.value = true
+        panelJob = viewModelScope.launch {
+            try {
+                if (rebindMainPanel(!mainIsFront) && _state.value is DualUiState.Ready) {
+                    publishReady()
+                }
+            } finally {
+                panelJob = null
+            }
         }
     }
 
@@ -378,7 +430,6 @@ class DualPhotoManager : ViewModel() {
         awaitingSecond: Boolean = pending != null,
     ) {
         val ready = DualUiState.Ready(
-            tier = engine?.tier ?: DualTier.SEQUENTIAL,
             pipCorner = pipCorner,
             mainIsFront = mainIsFront,
             captureMode = captureMode,
@@ -398,8 +449,9 @@ class DualPhotoManager : ViewModel() {
     // ---------------------------------------------------------------- capture
 
     fun capture() {
-        // §6.1/§6.6: no queueing, no overlapping sessions.
+        // §6.1/§6.6: no queueing, no overlapping sessions; ignore taps during a panel rebind.
         val ready = _state.value as? DualUiState.Ready ?: return
+        if (_panelBusy.value) return
         val engine = engine ?: return
         if (captureMode == DualCaptureMode.MANUAL) {
             if (ready.awaitingSecond) captureSecond(engine) else captureFirst(engine)
@@ -417,7 +469,7 @@ class DualPhotoManager : ViewModel() {
             updateRotation()
             val outcome = engine.capture { step -> _state.value = DualUiState.Capturing(step, 2) }
             // engine.capture leaves the binding on the front camera; put the panel back where it was.
-            if (!moveMainPanel(mainAtRest)) {
+            if (!rebindMainPanel(mainAtRest)) {
                 mainIsFront = mainAtRest
                 syncPreviews()
             }
@@ -449,7 +501,7 @@ class DualPhotoManager : ViewModel() {
             }
             pending = bitmap
             // Step 1: frame the second shot where it will land — on the main panel.
-            if (!moveMainPanel(!step0MainIsFront)) {
+            if (!rebindMainPanel(!step0MainIsFront)) {
                 recyclePending()
                 publishReady(captureFailed = true)
                 return@launch
@@ -474,7 +526,7 @@ class DualPhotoManager : ViewModel() {
             val second = withContext(Dispatchers.Default) { frame?.decodeUpright() }
             // Panel returns to the step-0 lens before the result is shown. Even when the rebind
             // fails the state must match the step-0 lens, or the composed mirror slot is wrong.
-            if (!moveMainPanel(step0)) {
+            if (!rebindMainPanel(step0)) {
                 mainIsFront = step0
                 syncPreviews()
             }
@@ -533,8 +585,13 @@ class DualPhotoManager : ViewModel() {
             publishReady(captureFailed = true)
             return
         }
-        // Ownership of the combined bitmap moves to the receiver: it is never recycled here.
-        _captures.tryEmit(combined)
+        // Ownership of the combined bitmap moves to the receiver on success. If the channel is
+        // closed/full, log and recycle it instead of leaking an undelivered bitmap.
+        val sent = captureChannel.trySend(combined)
+        if (sent.isFailure) {
+            Log.w(TAG, "dual capture delivery failed: ${sent.exceptionOrNull()}")
+            if (!combined.isRecycled) combined.recycle()
+        }
         publishReady()
     }
 
@@ -577,10 +634,18 @@ class DualPhotoManager : ViewModel() {
     override fun onCleared() {
         setupJob?.cancel()
         setupJob = null
+        panelJob?.cancel()
+        panelJob = null
+        _panelBusy.value = false
         captureJob?.cancel()
         captureJob = null
         recyclePending()
         engine?.unbind()
+        captureChannel.close()
+        while (true) {
+            val bitmap = captureChannel.tryReceive().getOrNull() ?: break
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
         executor.shutdown()
         super.onCleared()
     }
@@ -605,6 +670,8 @@ class DualPhotoManager : ViewModel() {
         }
 
     companion object {
+        private const val TAG = "DualPhotoManager"
+
         /** Longest edge used when decoding frames for composition. */
         const val COMPOSE_MAX_LONG_EDGE = 2048
     }

@@ -8,8 +8,6 @@ enum class CameraFlashMode { OFF, ON, AUTO }
 
 enum class CameraLightMode { OFF, ON }
 
-enum class CameraHDRMode { OFF, ON, AUTO }
-
 inline fun <reified T : Enum<T>> T.next(): T {
     val values = enumValues<T>()
     val index = values.indexOf(this)

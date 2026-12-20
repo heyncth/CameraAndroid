@@ -22,7 +22,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -36,6 +38,7 @@ import com.mijick.camera.dual.DualPhotoManager
 import com.mijick.camera.dual.ui.DualPhotoScreen
 import com.mijick.camera.manager.CameraManager
 import com.mijick.camera.manager.DeviceOrientationTracker
+import com.mijick.camera.manager.MotionDelivery
 import com.mijick.camera.theme.MijickCameraTheme
 
 /**
@@ -69,25 +72,28 @@ private fun MCameraContent(
     val dual: DualPhotoManager = viewModel(
         factory = viewModelFactory { initializer { DualPhotoManager() } },
     )
-    val controller = remember(manager, config.closeMCameraAction) {
-        MCameraController(manager, config.closeMCameraAction)
+    // Host callbacks stay fresh without restarting effects when a new config instance arrives.
+    val currentConfig by rememberUpdatedState(config)
+    val controller = remember(manager) {
+        MCameraController(manager) { currentConfig.closeMCameraAction() }
     }
     val isDual = state.outputType == CameraOutputType.DUAL
 
-    LaunchedEffect(config) {
-        manager.configure(config.initialAttributes())
+    LaunchedEffect(Unit) {
+        val initialConfig = currentConfig
+        manager.configure(initialConfig.initialAttributes())
         manager.configureGallery(
-            source = config.gallery?.source,
-            allowShare = config.gallery?.allowShare ?: true,
-            allowDelete = config.gallery?.allowDelete ?: true,
-            requestPermissionOnOpen = config.gallery?.requestPermissionOnOpen ?: true,
+            source = initialConfig.gallery?.source,
+            allowShare = initialConfig.gallery?.allowShare ?: true,
+            allowDelete = initialConfig.gallery?.allowDelete ?: true,
+            requestPermissionOnOpen = initialConfig.gallery?.requestPermissionOnOpen ?: true,
         )
     }
 
-    val requiredPermissions = remember(config.isAudioSourceAvailable) {
+    val requiredPermissions = remember(currentConfig.isAudioSourceAvailable) {
         buildList {
             add(Manifest.permission.CAMERA)
-            if (config.isAudioSourceAvailable) add(Manifest.permission.RECORD_AUDIO)
+            if (currentConfig.isAudioSourceAvailable) add(Manifest.permission.RECORD_AUDIO)
         }
     }
     var cameraGranted by remember {
@@ -120,7 +126,9 @@ private fun MCameraContent(
     // session. The mode row is the only way in and out, so this effect is the whole transition.
     LaunchedEffect(cameraGranted, isDual) {
         if (isDual) {
-            manager.cancel()
+            // Entering Dual: wait for the single session to finish unbinding before the dual
+            // engine binds the same provider.
+            manager.cancelAndJoin()
             // Carry the top-bar preferences in, so toggling grid or flash in Photo/Video keeps
             // working. The dual mirror toggle is dual's own (default off) and is not carried.
             dual.applyPreferences(
@@ -130,16 +138,35 @@ private fun MCameraContent(
             // A denied CAMERA permission is reported by the manager itself, as PermissionDenied.
             dual.setup(context, lifecycleOwner)
         } else {
-            dual.release()
+            // Leaving Dual: wait for the dual session to release before the single camera binds.
+            dual.releaseAndJoin()
             if (cameraGranted) manager.setup(context, lifecycleOwner)
         }
     }
 
     // One combined dual image per shutter sequence, delivered on the normal photo path: the demo's
     // gallery refresh, thumbnail and reopen logic then work for Dual without any special casing.
-    val currentConfig by rememberUpdatedState(config)
-    LaunchedEffect(dual) {
-        dual.captures.collect { bitmap -> currentConfig.onImageCaptured(bitmap, controller) }
+    // STARTED-scoped collection keeps a finished shot queued in the manager's channel across
+    // rotation/backgrounding instead of dropping it (receiveAsFlow = single owner, no replay).
+    LaunchedEffect(dual, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            dual.captures.collect { bitmap -> currentConfig.onImageCaptured(bitmap, controller) }
+        }
+    }
+
+    // Motion Snapshot arrives in two steps: the still photo right after the shutter, then the
+    // encoded MP4 sidecar when the background encode finishes.
+    LaunchedEffect(manager, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            manager.motionDeliveries.collect { delivery ->
+                when (delivery) {
+                    is MotionDelivery.Photo ->
+                        currentConfig.onMotionPhotoCaptured(delivery.bitmap, delivery.baseName, controller)
+                    is MotionDelivery.Video ->
+                        currentConfig.onMotionVideoCaptured(delivery.videoUri, delivery.baseName, controller)
+                }
+            }
+        }
     }
 
     DisposableEffect(manager, dual) {
@@ -154,8 +181,8 @@ private fun MCameraContent(
         }
     }
 
-    LaunchedEffect(config.lockInPortrait, state.capturedMedia) {
-        val lock = config.lockInPortrait && state.capturedMedia == null
+    LaunchedEffect(currentConfig.lockInPortrait, state.capturedMedia) {
+        val lock = currentConfig.lockInPortrait && state.capturedMedia == null
         activity?.requestedOrientation = if (lock) {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         } else {
@@ -168,35 +195,35 @@ private fun MCameraContent(
     }
 
     // With no captured-media screen, notify immediately (iOS `onCapturedMediaChange`).
-    LaunchedEffect(state.capturedMedia, config.capturedMediaScreen) {
+    LaunchedEffect(state.capturedMedia, currentConfig.capturedMediaScreen == null) {
         val media = state.capturedMedia
-        if (media != null && config.capturedMediaScreen == null) {
-            notifyCapturedMedia(media, config, controller, manager)
+        if (media != null && currentConfig.capturedMediaScreen == null) {
+            notifyCapturedMedia(media, currentConfig, controller, manager)
         }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
         val media = state.capturedMedia
-        val capturedMediaScreen = config.capturedMediaScreen
-        if (config.gallery != null && galleryState.isVisible) {
-            config.galleryScreen(manager.gallery)
+        val capturedMediaScreen = currentConfig.capturedMediaScreen
+        if (currentConfig.gallery != null && galleryState.isVisible) {
+            currentConfig.galleryScreen(manager.gallery)
         } else if (media != null && capturedMediaScreen != null) {
             capturedMediaScreen(
                 media,
                 { manager.clearCapturedMedia() },
-                { notifyCapturedMedia(media, config, controller, manager) },
+                { notifyCapturedMedia(media, currentConfig, controller, manager) },
             )
         } else if (isDual) {
             DualPhotoScreen(
                 manager = dual,
                 cameraManager = manager,
-                closeAction = config.closeMCameraAction,
+                closeAction = currentConfig.closeMCameraAction,
                 onRetryPermission = {
                     permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
                 },
             )
         } else {
-            config.cameraScreen(manager, config.closeMCameraAction)
+            currentConfig.cameraScreen(manager, currentConfig.closeMCameraAction)
         }
 
         // Dual renders its own unsupported / permission states, so the shared error card stays out.
@@ -207,7 +234,7 @@ private fun MCameraContent(
                         .align(Alignment.Center)
                         .padding(horizontal = 24.dp),
                 ) {
-                    config.errorContent(error, config.closeMCameraAction)
+                    currentConfig.errorContent(error, currentConfig.closeMCameraAction)
                 }
             }
         }
@@ -225,7 +252,8 @@ private fun notifyCapturedMedia(
         val motionVideo = media.getMotionVideo()
         val baseName = media.getMotionBaseName()
         if (motionVideo != null && baseName != null) {
-            config.onMotionCaptured(image, motionVideo, baseName, controller)
+            config.onMotionPhotoCaptured(image, baseName, controller)
+            config.onMotionVideoCaptured(motionVideo, baseName, controller)
         } else {
             config.onImageCaptured(image, controller)
         }

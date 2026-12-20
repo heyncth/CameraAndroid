@@ -107,6 +107,20 @@ class MotionRingBufferTest {
     }
 
     @Test
+    fun `reset clears frames pcm and audio anchor`() {
+        val buffer = RollingFrameBuffer()
+        val anchor = 10_000_000_000L
+        buffer.insertFrame(frame(anchor))
+        buffer.insertPcm(PcmChunk(ByteArray(4), startFrame = 0))
+        buffer.updateAudioAnchor(AudioAnchor(framePosition = 100, nanoTimeNs = 1_000, sampleRate = 48_000))
+        buffer.reset()
+        assertTrue(buffer.sliceFrames(Long.MIN_VALUE, Long.MAX_VALUE).isEmpty())
+        assertNull(buffer.latestAudioAnchor())
+        assertTrue(buffer.wouldAccept(anchor))
+        assertEquals(0, buffer.gapCount())
+    }
+
+    @Test
     fun `invalid audio anchor is ignored`() {
         val buffer = RollingFrameBuffer()
         buffer.updateAudioAnchor(AudioAnchor(framePosition = 100, nanoTimeNs = 1_000, sampleRate = 48_000))

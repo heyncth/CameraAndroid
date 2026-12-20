@@ -1,6 +1,11 @@
 package com.mijick.camera.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -16,10 +21,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -140,7 +149,12 @@ internal fun MijickBottomButton(
     }
 }
 
-/** Bottom-left gallery entry: 44 dp rounded thumbnail (or gallery glyph) in a 52 dp touch target. */
+/**
+ * Bottom-left gallery entry: 44 dp rounded thumbnail (or gallery glyph) in a 52 dp touch target.
+ * A new [thumbnail] grows in from a small scale over the old one (Apple Camera style): no bounce,
+ * no flash. A photo that arrives while the growth is still early swaps in place instead of
+ * starting again. Pressing dims the thumbnail.
+ */
 @Composable
 internal fun MijickGalleryButton(
     thumbnail: ImageBitmap?,
@@ -149,25 +163,76 @@ internal fun MijickGalleryButton(
 ) {
     val colors = LocalMijickColors.current
     val interaction = remember { MutableInteractionSource() }
-    val scale = rememberPressScale(interaction)
+    val pressed by interaction.collectIsPressedAsState()
+    val dim by animateFloatAsState(
+        targetValue = if (pressed) 0.5f else 1f,
+        animationSpec = tween(
+            durationMillis = if (pressed) 200 else 340,
+            easing = CubicBezierEasing(0.33f, 0f, 0.67f, 1f),
+        ),
+        label = "galleryThumbnailDim",
+    )
+    // Top image grows over the previous one, which stays visible behind until the growth ends.
+    var shown by remember { mutableStateOf<ImageBitmap?>(thumbnail) }
+    var under by remember { mutableStateOf<ImageBitmap?>(null) }
+    val grow = remember { Animatable(1f) }
+    LaunchedEffect(thumbnail) {
+        val next = thumbnail ?: return@LaunchedEffect
+        if (next === shown) return@LaunchedEffect
+        if (shown == null) {
+            shown = next
+            grow.snapTo(1f)
+            return@LaunchedEffect
+        }
+        val growing = grow.value < GROW_IN_PLACE_LIMIT
+        if (growing) {
+            // Burst: swap the incoming photo into the running growth; do not jump back down.
+            shown = next
+        } else {
+            under = shown
+            shown = next
+            grow.snapTo(GROW_FROM_SCALE)
+        }
+        val remaining = ((1f - grow.value) / (1f - GROW_FROM_SCALE)).coerceIn(0f, 1f)
+        grow.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = (GROW_DURATION_MS * remaining).toInt().coerceAtLeast(1),
+                easing = CubicBezierEasing(0.3f, 0f, 0.1f, 1f),
+            ),
+        )
+        under = null
+    }
     IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.size(52.dp)) {
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
+                .graphicsLayer { alpha = dim }
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.backgroundSecondary),
             contentAlignment = Alignment.Center,
         ) {
-            if (thumbnail != null) {
+            val previous = under
+            if (previous != null) {
                 Image(
-                    bitmap = thumbnail,
-                    contentDescription = contentDescription,
+                    bitmap = previous,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
+                )
+            }
+            val current = shown
+            if (current != null) {
+                Image(
+                    bitmap = current,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = grow.value
+                            scaleY = grow.value
+                        },
                 )
             } else {
                 Image(
@@ -180,6 +245,13 @@ internal fun MijickGalleryButton(
         }
     }
 }
+
+/** New thumbnail starts this small, then grows to 1 over [GROW_DURATION_MS]. */
+private const val GROW_FROM_SCALE = 0.06f
+private const val GROW_DURATION_MS = 350
+/** A photo that arrives before the growth passes this scale replaces the growing one in place. */
+private const val GROW_IN_PLACE_LIMIT = 0.8f
+
 
 /** Port of `DefaultScreen+CloseButton.swift` (bare 24 dp icon). */
 @Composable
@@ -206,6 +278,7 @@ internal fun MijickCaptureButton(
     accentColor: Color,
     ringColor: Color,
     onClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
     val cornerRadius: Dp by animateDpAsState(
         targetValue = if (isRecording) 6.dp else 36.dp,
@@ -218,11 +291,22 @@ internal fun MijickCaptureButton(
         label = "capturePadding",
     )
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     val scale = rememberPressScale(interaction)
+    // System-camera feel: the inner disc dips while pressed, then springs back.
+    val discScale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.86f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "captureDisc",
+    )
     val captureLabel = stringResource(R.string.mijick_camera_capture)
 
     IconButton(
         onClick = onClick,
+        enabled = enabled,
         interactionSource = interaction,
         modifier = Modifier
             .size(72.dp)
@@ -231,6 +315,7 @@ internal fun MijickCaptureButton(
         Box(
             modifier = Modifier
                 .size(72.dp)
+                .alpha(if (enabled) 1f else 0.5f)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -245,6 +330,10 @@ internal fun MijickCaptureButton(
             Box(
                 modifier = Modifier
                     .size(72.dp)
+                    .graphicsLayer {
+                        scaleX = discScale
+                        scaleY = discScale
+                    }
                     .padding(innerPadding)
                     .clip(RoundedCornerShape(cornerRadius))
                     .background(accentColor),

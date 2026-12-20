@@ -26,10 +26,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,13 +66,15 @@ import com.mijick.camera.dual.DualPhotoManager
 import com.mijick.camera.dual.DualUiState
 import com.mijick.camera.dual.PanelRect
 import com.mijick.camera.dual.PipCorner
-import com.mijick.camera.dual.engine.DualTier
 import com.mijick.camera.manager.CameraManager
 import com.mijick.camera.theme.LocalMijickColors
 import com.mijick.camera.ui.components.CameraBarVisibility
 import com.mijick.camera.ui.components.CameraBottomBar
 import com.mijick.camera.ui.components.CameraChromeModel
+import com.mijick.camera.ui.components.CameraSettingsSheet
 import com.mijick.camera.ui.components.CameraTopBar
+import com.mijick.camera.ui.components.CaptureBlinkOverlay
+import com.mijick.camera.ui.components.CaptureProgressOverlay
 import com.mijick.camera.ui.components.GridOverlay
 import com.mijick.camera.ui.screens.gallery.rememberGalleryBitmap
 import kotlin.math.roundToInt
@@ -99,6 +105,14 @@ fun DualPhotoScreen(
         cameraState.deviceOrientation.angleDegrees
     } else {
         0f
+    }
+    // One blink for every new capture sequence, shared with the single-camera screen.
+    var blinkPulse by remember { mutableStateOf(0L) }
+    var wasCapturing by remember { mutableStateOf(false) }
+    val capturing = state is DualUiState.Capturing
+    LaunchedEffect(capturing) {
+        if (capturing && !wasCapturing) blinkPulse++
+        wasCapturing = capturing
     }
 
     Box(
@@ -132,6 +146,7 @@ fun DualPhotoScreen(
                 deviceOrientation = cameraState.deviceOrientation,
                 iconAngle = iconAngle,
                 progress = null,
+                blinkTrigger = blinkPulse,
             )
 
             is DualUiState.Capturing -> {
@@ -150,6 +165,7 @@ fun DualPhotoScreen(
                         deviceOrientation = cameraState.deviceOrientation,
                         iconAngle = iconAngle,
                         progress = current.step to current.total,
+                        blinkTrigger = blinkPulse,
                     )
                 }
             }
@@ -167,10 +183,12 @@ private fun DualCamera(
     deviceOrientation: DeviceOrientation,
     iconAngle: Float,
     progress: Pair<Int, Int>?,
+    blinkTrigger: Any?,
 ) {
     val colors = LocalMijickColors.current
     // A capture in flight owns the shutter; every other control is hidden until it completes.
     val idle = progress == null
+    val panelBusy by manager.panelBusy.collectAsStateWithLifecycle()
     val galleryState by cameraManager.gallery.state.collectAsStateWithLifecycle()
     val galleryLoader = cameraManager.gallery.thumbnailLoader()
     val coverThumbnail = rememberGalleryBitmap(galleryState.cover, galleryLoader, 256)
@@ -187,6 +205,7 @@ private fun DualCamera(
         isFlashAvailable = state.hasFlash,
         isMirrored = state.mirrorSelfie,
         canMirror = true,
+        isCapturing = !idle || panelBusy,
         // No torch and no zoom on the dual session: the back capture is not the bound camera the
         // single-camera controls act on.
         hasLight = false,
@@ -213,16 +232,20 @@ private fun DualCamera(
         mirror = true,
     )
 
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    // Dual has no video recording, so the shared top bar's timer stays at zero.
+    val recordingSeconds = remember { mutableIntStateOf(0) }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             CameraTopBar(
                 model = chrome,
+                recordingSeconds = recordingSeconds,
                 iconAngle = iconAngle,
                 visibility = visibility,
                 onLight = {},
-                onGrid = { manager.setGridVisible(!state.gridVisible) },
-                onMirror = { manager.setMirrorSelfie(!state.mirrorSelfie) },
                 onFlash = { manager.setFlashMode(state.flashMode.next()) },
+                onSettings = { showSettings = true },
                 modifier = Modifier.fillMaxWidth(),
                 leading = leading,
             )
@@ -243,7 +266,8 @@ private fun DualCamera(
                         .background(colors.backgroundSecondary),
                 ) {
                     PreviewPanel(manager = manager, state = state)
-                    CaptureProgress(progress = progress)
+                    CaptureBlinkOverlay(trigger = blinkTrigger, modifier = Modifier.fillMaxSize())
+                    CaptureProgressOverlay(visible = progress != null, modifier = Modifier.fillMaxSize())
                     StatusHint(state = state, modifier = Modifier.align(Alignment.BottomCenter))
                 }
             }
@@ -267,6 +291,16 @@ private fun DualCamera(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth(),
         )
+
+        if (showSettings && idle) {
+            CameraSettingsSheet(
+                model = chrome,
+                visibility = visibility,
+                onDismiss = { showSettings = false },
+                onGridChange = { manager.setGridVisible(it) },
+                onMirrorChange = { manager.setMirrorSelfie(it) },
+            )
+        }
     }
 }
 
@@ -311,7 +345,6 @@ private fun PreviewPanel(
         GridOverlay(visible = state.gridVisible, color = LocalMijickColors.current.gridLine)
         SelfiePip(
             manager = manager,
-            tier = state.tier,
             bounds = bounds,
             corner = state.pipCorner,
             onCornerChange = manager::setPipCorner,
@@ -338,7 +371,7 @@ private fun PreviewSurfaceView(
     AndroidView(
         factory = { context ->
             PreviewView(context).apply {
-                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                implementationMode = PreviewView.ImplementationMode.PERFORMANCE
                 scaleType = PreviewView.ScaleType.FILL_CENTER
                 created.value = this
                 attach(this)
@@ -369,7 +402,6 @@ private fun PreviewSurfaceView(
 @Composable
 private fun SelfiePip(
     manager: DualPhotoManager,
-    tier: DualTier,
     bounds: PanelRect,
     corner: PipCorner,
     onCornerChange: (PipCorner) -> Unit,
@@ -387,12 +419,17 @@ private fun SelfiePip(
     val drag = remember(bounds.width, bounds.height) { mutableStateOf(Offset.Zero) }
 
     val shape = RoundedCornerShape(12.dp)
-    val originX = rect.left + drag.value.x.roundToInt()
-    val originY = rect.top + drag.value.y.roundToInt()
 
     Box(
         modifier = Modifier
-            .offset { IntOffset(originX, originY) }
+            // Read drag.value inside the offset lambda so dragging only re-offsets the panel
+            // instead of recomposing it on every pointer event.
+            .offset {
+                IntOffset(
+                    x = rect.left + drag.value.x.roundToInt(),
+                    y = rect.top + drag.value.y.roundToInt(),
+                )
+            }
             .size(
                 width = with(density) { rect.width.toDp() },
                 height = with(density) { rect.height.toDp() },
@@ -438,8 +475,8 @@ private fun SelfiePip(
             mirror = mirror,
             modifier = Modifier.fillMaxSize(),
         )
-        when {
-            frozen != null -> Image(
+        if (frozen != null) {
+            Image(
                 bitmap = frozen.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
@@ -447,12 +484,13 @@ private fun SelfiePip(
                     .fillMaxSize()
                     .then(if (mirror) Modifier.graphicsLayer(scaleX = -1f) else Modifier),
             )
-            tier == DualTier.SEQUENTIAL -> SelfiePlaceholder()
+        } else {
+            SelfiePlaceholder()
         }
     }
 }
 
-/** Sequential tier: only one camera is ever live and it owns the main surface, so the PiP is static. */
+/** Only one camera is ever live and it owns the main surface, so the PiP is a static placeholder. */
 @Composable
 private fun SelfiePlaceholder() {
     val colors = LocalMijickColors.current
@@ -473,29 +511,6 @@ private fun SelfiePlaceholder() {
 }
 
 // ------------------------------------------------------------------ overlays
-
-/** Keeps the preview visible under a scrim while the shutter runs (§6.4). */
-@Composable
-private fun CaptureProgress(progress: Pair<Int, Int>?) {
-    if (progress == null) return
-    val colors = LocalMijickColors.current
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0x66000000)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(color = colors.backgroundInverted)
-            Text(
-                text = stringResource(R.string.mijick_dual_capturing, progress.first, progress.second),
-                color = colors.backgroundInverted,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(top = 16.dp),
-            )
-        }
-    }
-}
 
 /** Failure and manual-sequence hints, as one line so they never stack. */
 @Composable

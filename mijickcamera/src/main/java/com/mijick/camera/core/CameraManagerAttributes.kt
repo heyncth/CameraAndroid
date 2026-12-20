@@ -1,7 +1,6 @@
 package com.mijick.camera.core
 
 import com.mijick.camera.core.DeviceOrientation.PORTRAIT
-import com.mijick.camera.enhance.EnhanceMode
 
 data class CameraManagerAttributes(
     val capturedMedia: MCameraMedia? = null,
@@ -22,14 +21,11 @@ data class CameraManagerAttributes(
     val resolution: CameraResolution = CameraResolution.HD_1080,
     val frameRate: Int = 30,
     val cameraExposure: CameraExposure = CameraExposure(),
-    val hdrMode: CameraHDRMode = CameraHDRMode.AUTO,
     val cameraFilters: List<CameraFilter> = emptyList(),
     val mirrorOutput: Boolean = false,
     val isGridVisible: Boolean = true,
     /** Motion Snapshot capture (docs/motion_snapshot.md); Photo mode only. */
     val isMotionEnabled: Boolean = false,
-    /** Key-photo auto-enhance profile (docs/auto_enhance.md); NATURAL is always on. */
-    val enhanceMode: EnhanceMode = EnhanceMode.NATURAL,
 
     val deviceOrientation: DeviceOrientation = PORTRAIT,
     val orientationLocked: Boolean = false,
@@ -39,4 +35,8 @@ data class CameraManagerAttributes(
     val isRecording: Boolean = false,
     val recordingTimeSeconds: Int = 0,
     val isFlipping: Boolean = false,
+    /** True from a shutter press until the still photo is handed off. */
+    val isCapturing: Boolean = false,
+    /** Bumped on every accepted shutter press; drives the capture blink animation. */
+    val capturePulse: Long = 0L,
 )

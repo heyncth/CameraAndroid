@@ -1,5 +1,6 @@
 package com.mijick.camera
 
+import com.mijick.camera.core.DateFormatterCache
 import com.mijick.camera.core.GalleryColumns
 import com.mijick.camera.core.GalleryGrouping
 import com.mijick.camera.core.GallerySampling
@@ -65,6 +66,22 @@ class GalleryLogicTest {
             set(Calendar.MILLISECOND, 0)
         }
         assertEquals("January 2026", GalleryGrouping.monthLabel(january.timeInMillis, Locale.US))
+    }
+
+    @Test
+    fun `date formatter cache is keyed by pattern and locale`() {
+        val calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            set(2026, Calendar.NOVEMBER, 26, 14, 5, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val millis = calendar.timeInMillis
+        assertEquals("2026-11", DateFormatterCache.format("yyyy-MM", millis, Locale.US))
+        assertEquals("November 2026", DateFormatterCache.format("LLLL yyyy", millis, Locale.US))
+        assertEquals("November 2026", DateFormatterCache.format("LLLL yyyy", millis, Locale.US))
+        assertEquals("26 November 2026 at 14:05", DateFormatterCache.format("d MMMM yyyy 'at' HH:mm", millis, Locale.US))
+        // A different locale gets its own formatter, not the cached English one.
+        assertEquals("2026-11", DateFormatterCache.format("yyyy-MM", millis, Locale.GERMANY))
+        assertEquals("November 2026", DateFormatterCache.format("LLLL yyyy", millis, Locale.GERMANY))
     }
 
     @Test

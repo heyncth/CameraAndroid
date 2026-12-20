@@ -2,7 +2,6 @@ package com.mijick.camera.manager
 
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
-import android.os.Build
 import android.util.Range
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -10,14 +9,13 @@ import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.core.Camera
 import com.mijick.camera.core.CameraClamps
 import com.mijick.camera.core.CameraExposure
-import com.mijick.camera.core.CameraHDRMode
 import com.mijick.camera.core.CameraManagerAttributes
 import com.mijick.camera.core.buildExposureRequest
 
 /**
  * Real Camera2 interop for settings CameraX does not expose: custom exposure duration / ISO,
- * exposure compensation (target bias), frame rate and HDR. Best effort: unsupported devices
- * fail silently, stored attributes stay authoritative.
+ * exposure compensation (target bias) and frame rate. Best effort: unsupported devices fail
+ * silently, stored attributes stay authoritative.
  */
 internal class Camera2Controls {
 
@@ -34,7 +32,6 @@ internal class Camera2Controls {
         val camera = camera ?: return
         setExposure(attributes.cameraExposure)
         setFrameRate(attributes.frameRate)
-        setHdr(attributes.hdrMode)
     }
 
     fun hasFlashUnit(): Boolean =
@@ -107,21 +104,6 @@ internal class Camera2Controls {
                 CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE to Range(chosen.start, chosen.endInclusive),
             ),
         )
-    }
-
-    private fun setHdr(hdrMode: CameraHDRMode) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val value = when (hdrMode) {
-            CameraHDRMode.OFF -> 1
-            CameraHDRMode.ON -> 2
-            CameraHDRMode.AUTO -> return
-        }
-        try {
-            @Suppress("UNCHECKED_CAST")
-            val key = CaptureRequest.Key("CONTROL_VIDEO_HDR_MODE", Int::class.javaObjectType)
-            setOptions(mapOf(key to value))
-        } catch (_: Throwable) {
-        }
     }
 
     private fun setOptions(options: Map<CaptureRequest.Key<*>, Any>) {

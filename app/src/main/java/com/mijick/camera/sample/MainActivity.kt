@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,6 +25,7 @@ import com.mijick.camera.core.CameraResolution
 import com.mijick.camera.core.MediaStoreMediaSource
 import com.mijick.camera.ui.MCamera
 import com.mijick.camera.ui.MCameraConfig
+import com.mijick.camera.ui.MCameraController
 import com.mijick.camera.ui.MCameraGalleryConfig
 import com.mijick.camera.ui.screens.DefaultCameraScreen
 import com.mijick.camera.ui.screens.DefaultScreenButtonsConfig
@@ -75,33 +77,37 @@ class MainActivity : ComponentActivity() {
             onImageCaptured = { bitmap, controller ->
                 saveScope.launch {
                     val saved = saveImage(bitmap)
+                    val thumbnail = if (saved) downscaleThumbnail(bitmap) else null
                     withContext(Dispatchers.Main) {
-                        if (saved) lastThumbnail.value = bitmap.asImageBitmap()
-                        controller.refreshGallery()
-                        controller.reopenCameraScreen()
+                        finishSave(saved, controller, thumbnail)
                     }
                 }
             },
-            onMotionCaptured = { bitmap, videoUri, baseName, controller ->
-                // Photo + sidecar MP4 share the basename so the gallery can pair them.
-                // The jpg goes app-private: stock gallery then shows only the mp4.
+            // Motion Snapshot: the still photo arrives right after the shutter; the MP4 sidecar
+            // arrives later. Photo + sidecar share the basename so the gallery can pair them, and
+            // the jpg goes app-private so the stock gallery shows only the mp4.
+            onMotionPhotoCaptured = { bitmap, baseName, controller ->
                 saveScope.launch {
                     val savedPhoto = saveImage(bitmap, "$baseName.jpg", privateDir = true)
-                    saveVideo(videoUri, "$baseName.mp4")
+                    val thumbnail = if (savedPhoto) downscaleThumbnail(bitmap) else null
                     withContext(Dispatchers.Main) {
-                        if (savedPhoto) lastThumbnail.value = bitmap.asImageBitmap()
-                        controller.refreshGallery()
-                        controller.reopenCameraScreen()
+                        finishSave(savedPhoto, controller, thumbnail)
+                    }
+                }
+            },
+            onMotionVideoCaptured = { videoUri, baseName, controller ->
+                saveScope.launch {
+                    val saved = saveVideo(videoUri, "$baseName.mp4")
+                    withContext(Dispatchers.Main) {
+                        finishSave(saved, controller)
                     }
                 }
             },
             onVideoCaptured = { uri, controller ->
                 saveScope.launch {
-                    saveVideo(uri)
+                    val saved = saveVideo(uri)
                     withContext(Dispatchers.Main) {
-                        lastThumbnail.value = null
-                        controller.refreshGallery()
-                        controller.reopenCameraScreen()
+                        finishSave(saved, controller, clearThumbnail = true)
                     }
                 }
             },
@@ -142,6 +148,43 @@ class MainActivity : ComponentActivity() {
 
     /** App-private home of motion photos: never scanned, so the stock gallery shows only the mp4. */
     private val motionPhotoDir: File get() = File(filesDir, "motion_photos")
+
+    /**
+     * Runs on the main thread after a background save. A failed save shows a message and does not
+     * navigate; only a saved file updates the thumbnail, refreshes the gallery and returns to the
+     * camera screen.
+     */
+    private fun finishSave(
+        saved: Boolean,
+        controller: MCameraController,
+        thumbnail: Bitmap? = null,
+        clearThumbnail: Boolean = false,
+    ) {
+        if (!saved) {
+            Toast.makeText(this, R.string.save_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (clearThumbnail) {
+            lastThumbnail.value = null
+        } else if (thumbnail != null) {
+            lastThumbnail.value = thumbnail.asImageBitmap()
+        }
+        controller.refreshGallery()
+        controller.reopenCameraScreen()
+    }
+
+    /** Downscaled copy for the gallery button; runs on the save thread. */
+    private fun downscaleThumbnail(bitmap: Bitmap, maxPx: Int = THUMBNAIL_MAX_PX): Bitmap {
+        val longest = maxOf(bitmap.width, bitmap.height)
+        if (longest <= maxPx || longest == 0) return bitmap
+        val ratio = maxPx.toFloat() / longest
+        return Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * ratio).toInt().coerceAtLeast(1),
+            (bitmap.height * ratio).toInt().coerceAtLeast(1),
+            true,
+        )
+    }
 
     private fun saveImage(
         bitmap: Bitmap,
@@ -221,5 +264,6 @@ class MainActivity : ComponentActivity() {
         const val REQUEST_STORAGE = 4401
         const val DIRECTORY_DCIM = "DCIM"
         const val DIRECTORY_CAMERA = "Camera"
+        const val THUMBNAIL_MAX_PX = 384
     }
 }

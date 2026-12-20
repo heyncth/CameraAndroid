@@ -39,7 +39,7 @@ shared with the dual screen, so the row looks and behaves identically in every m
 
 | ID | Requirement | Tag |
 |---|---|---|
-| FR-001 | The mode row is horizontally scrollable and the selected mode is centred. | `[MUST]` |
+| FR-001 | The mode row is a simple centred `Row` with all three modes visible; it does not auto-scroll or move when the selection changes. It falls back to horizontal scroll only at extreme system font scale (> 1.3). | `[MUST]` |
 | FR-002 | Selected mode is white, inactive modes gray. | `[MUST]` |
 | FR-003 | Tapping a mode switches output type through `CameraManager.setOutputType`. | `[MUST]` |
 | FR-003a | `DUAL` is the third mode: it keeps the user on the same screen, and `MCamera` hands the session to `DualPhotoManager`. | `[MUST]` |
@@ -81,6 +81,9 @@ and is displayed as `0.5x`. A lens is kept only when its JPEG stream sizes inclu
   that exceed the widest lens and stay within the cap.
 - Fine zoom: slider range is `min(presets)..max(presets)`; `onValueChange` calls `setZoomFactor`.
 - Highlight: preset nearest to the live factor is highlighted, so pinch keeps the row coherent.
+- Mode row: three fixed-width 64dp items in a centred `Row`; no `LazyRow` and no auto-scroll, so
+  switching Photo / Video / Dual never slides the bar. Only above font scale 1.3 does the row
+  become horizontally scrollable.
 
 ## 5. Constraints & Considerations
 
