@@ -10,6 +10,7 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -72,8 +73,15 @@ class CameraManager internal constructor() : ViewModel() {
     internal var previewView: PreviewView? = null
     internal var imageCapture: ImageCapture? = null
     internal var videoCapture: VideoCapture<Recorder>? = null
+    internal var imageAnalysis: ImageAnalysis? = null
     internal var camera: Camera? = null
     private var boundOrientation: DeviceOrientation? = null
+
+    /** Motion Snapshot glue: rolling rings, capture engine, audio reader (docs/motion_snapshot.md). */
+    internal val motion = MotionSession(
+        shouldMirror = { shouldMirrorOutput() },
+        filters = { _attributes.value.cameraFilters },
+    )
 
     /** Physical lenses per position (`cameraId` + relative focal length), widest first. */
     private var lensesByPosition: Map<CameraPosition, List<Lens>> = emptyMap()
@@ -138,12 +146,14 @@ class CameraManager internal constructor() : ViewModel() {
     fun cancel() {
         detachCameraStateObserver()
         stopRecordingIfRunning()
+        motion.stopAll()
         val provider = provider ?: return
         runCatching { provider.unbindAll() }
         this.provider = null
         this.camera = null
         this.imageCapture = null
         this.videoCapture = null
+        this.imageAnalysis = null
         update { copy(isSessionRunning = false, isRecording = false, recordingTimeSeconds = 0) }
     }
 
@@ -167,6 +177,7 @@ class CameraManager internal constructor() : ViewModel() {
 
     override fun onCleared() {
         cancel()
+        motion.release()
         executor.shutdown()
         super.onCleared()
     }
@@ -184,6 +195,10 @@ class CameraManager internal constructor() : ViewModel() {
         val state = _attributes.value
         if (context == null) return false
 
+        // A rebind aborts any in-flight Motion Snapshot capture (docs §5).
+        motion.cancelCapture()
+
+        val motionBind = state.outputType == CameraOutputType.PHOTO && state.isMotionEnabled
         val useCasesReady = preview != null && imageCapture != null && videoCapture != null
         val retainRecording = canRetainRecording(recording != null, useCasesReady)
 
@@ -206,29 +221,57 @@ class CameraManager internal constructor() : ViewModel() {
                 .build()
                 .also { it.flashMode = flashModeFor(state.flashMode) }
 
-            videoCapture = VideoCapture.withOutput(
-                Recorder.Builder()
-                    .setQualitySelector(QualitySelector.from(Quality.HIGHEST))
+            if (motionBind) {
+                // Motion ON: the analysis stream replaces VideoCapture (stream budget); Video mode
+                // rebinds without it via setOutputType/setMotionEnabled.
+                imageAnalysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(ResolutionSelectors.analysisResolutionSelector())
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setTargetRotation(previewView?.display?.rotation ?: 0)
                     .build()
-            )
+            } else {
+                imageAnalysis = null
+                videoCapture = VideoCapture.withOutput(
+                    Recorder.Builder()
+                        .setQualitySelector(QualitySelector.from(Quality.HIGHEST))
+                        .build()
+                )
+            }
         }
 
         // The retain path reuses the live Preview + VideoCapture so the persistent recording keeps
         // writing into the same output file; only the lens selector changes.
         val previewUseCase = preview ?: return false
         val imageCaptureUseCase = imageCapture ?: return false
-        val videoCaptureUseCase = videoCapture ?: return false
         previewUseCase.setSurfaceProvider(previewView?.surfaceProvider)
 
         val selector = CameraSelectors.forPosition(state.cameraPosition, state.zoomLensId)
+        val useCases = buildList {
+            add(previewUseCase)
+            add(imageCaptureUseCase)
+            if (motionBind) {
+                add(imageAnalysis ?: return false)
+            } else {
+                add(videoCapture ?: return false)
+            }
+        }
         camera = try {
-            provider.bindToLifecycle(owner, selector, previewUseCase, imageCaptureUseCase, videoCaptureUseCase)
+            provider.bindToLifecycle(owner, selector, *useCases.toTypedArray())
         } catch (e: SecurityException) {
             updateError(MCameraError.CAMERA_PERMISSIONS_NOT_GRANTED)
             return false
         } catch (e: Exception) {
             updateError(MCameraError.CANNOT_SETUP_CAMERA)
             return false
+        }
+        if (motionBind) {
+            val realtime = motion.timestampSourceRealtime(camera)
+            motion.bindClock(camera, realtime)
+            val analysis = imageAnalysis
+            if (analysis != null) motion.attachAnalysis(analysis)
+            context?.let { motion.startAudio(it) }
+        } else {
+            motion.stopAudio()
         }
         boundOrientation = state.deviceOrientation
         boundLensId = state.zoomLensId ?: defaultLensIds[state.cameraPosition]
@@ -301,7 +344,25 @@ class CameraManager internal constructor() : ViewModel() {
                 updateError(MCameraError.MICROPHONE_PERMISSIONS_NOT_GRANTED)
             }
         }
-        update { copy(outputType = outputType) }
+        // Motion Snapshot is Photo-mode only: leaving Photo forces it off and rebinds so the
+        // analysis stream is swapped back for VideoCapture (docs §1).
+        val dropMotion = outputType != CameraOutputType.PHOTO && _attributes.value.isMotionEnabled
+        update {
+            copy(
+                outputType = outputType,
+                isMotionEnabled = if (outputType == CameraOutputType.PHOTO) this.isMotionEnabled else false,
+            )
+        }
+        if (dropMotion) rebind()
+    }
+
+    /** Motion Snapshot toggle (docs/motion_snapshot.md); only meaningful in Photo mode. */
+    fun setMotionEnabled(enabled: Boolean) {
+        val state = _attributes.value
+        if (state.isMotionEnabled == enabled) return
+        if (enabled && state.outputType != CameraOutputType.PHOTO) return
+        update { copy(isMotionEnabled = enabled) }
+        rebind()
     }
 
     /** Flips the lens; during a recording the persistent clip is retained instead of being split. */
@@ -575,6 +636,7 @@ class CameraManager internal constructor() : ViewModel() {
         val rotation = ResolutionSelectors.surfaceRotation(orientation)
         runCatching { imageCapture?.setTargetRotation(rotation) }
         runCatching { videoCapture?.setTargetRotation(rotation) }
+        runCatching { imageAnalysis?.setTargetRotation(rotation) }
     }
 
     /** iOS `setCameraFocus(at:)`: focus + exposure point of interest from a preview tap. */

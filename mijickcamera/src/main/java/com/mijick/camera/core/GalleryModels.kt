@@ -17,7 +17,38 @@ data class GalleryMedia(
     val width: Int = 0,
     val height: Int = 0,
     val displayName: String = "",
+    /** Sidecar MP4 of a Motion Snapshot pair (docs/motion_snapshot.md); null for plain photos. */
+    val motionVideoUri: Uri? = null,
 )
+
+/**
+ * Pairs `capture_*` photos with their sidecar MP4 of the same basename. Sidecars are removed
+ * from the grid (they are not standalone memories) and linked onto the photo instead.
+ * Only `capture_` basenames pair — other apps' same-named jpg/mp4 stay independent.
+ */
+object GalleryMotionPairing {
+
+    const val PAIR_PREFIX = "capture_"
+
+    fun baseName(displayName: String): String = displayName.substringBeforeLast('.')
+
+    fun pair(items: List<GalleryMedia>): List<GalleryMedia> {
+        val sidecars = items.asSequence()
+            .filter { it.kind == GalleryMediaKind.VIDEO }
+            .filter { baseName(it.displayName).startsWith(PAIR_PREFIX) }
+            .associateBy { baseName(it.displayName) }
+        if (sidecars.isEmpty()) return items
+        return items.mapNotNull { media ->
+            if (media.kind == GalleryMediaKind.IMAGE) {
+                media.copy(motionVideoUri = sidecars[baseName(media.displayName)]?.uri)
+            } else if (baseName(media.displayName) in sidecars) {
+                null
+            } else {
+                media
+            }
+        }
+    }
+}
 
 data class GalleryGroup(val key: String, val label: String, val items: List<GalleryMedia>)
 

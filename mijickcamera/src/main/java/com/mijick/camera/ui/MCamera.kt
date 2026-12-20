@@ -222,7 +222,13 @@ private fun notifyCapturedMedia(
 ) {
     val image = media.getImage()
     if (image != null) {
-        config.onImageCaptured(image, controller)
+        val motionVideo = media.getMotionVideo()
+        val baseName = media.getMotionBaseName()
+        if (motionVideo != null && baseName != null) {
+            config.onMotionCaptured(image, motionVideo, baseName, controller)
+        } else {
+            config.onImageCaptured(image, controller)
+        }
         return
     }
     val video = media.getVideo() ?: return

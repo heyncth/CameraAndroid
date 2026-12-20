@@ -501,6 +501,19 @@ private fun GalleryTile(
             )
         }
 
+        if (media.kind == GalleryMediaKind.IMAGE && media.motionVideoUri != null) {
+            Text(
+                text = stringResource(R.string.mijick_gallery_motion_badge),
+                color = Color.White,
+                fontSize = 10.sp,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+        }
+
         if (selectMode) {
             if (selected) {
                 Box(

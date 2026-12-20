@@ -1,7 +1,12 @@
 package com.mijick.camera.ui.screens.gallery
 
 import android.content.Context
+import android.graphics.SurfaceTexture
 import android.media.AudioManager
+import android.media.MediaPlayer
+import android.util.Log
+import android.view.Surface
+import android.view.TextureView
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
@@ -26,11 +31,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -72,6 +81,7 @@ import com.mijick.camera.core.RecordingTime
 import com.mijick.camera.manager.GalleryThumbnailLoader
 import com.mijick.camera.theme.LocalMijickColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -117,12 +127,53 @@ internal fun GalleryViewerScreen(
             val media = items.getOrNull(page) ?: return@HorizontalPager
             val active = page == pagerState.currentPage
             when (media.kind) {
-                GalleryMediaKind.IMAGE -> ZoomableImage(
-                    media = media,
-                    loader = loader,
-                    onTap = { chromeVisible = !chromeVisible },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                GalleryMediaKind.IMAGE -> {
+                    val motionUri = media.motionVideoUri
+                    if (motionUri != null) {
+                        var holding by remember(media.id) { mutableStateOf(false) }
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            ZoomableImage(
+                                media = media,
+                                loader = loader,
+                                onTap = { chromeVisible = !chromeVisible },
+                                onHoldStart = { holding = true },
+                                onHoldEnd = { holding = false },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            // Apple-style corner badge: consistent placement, hidden while the
+                            // motion plays (the video itself is the signal then).
+                            if (!holding) {
+                                Text(
+                                    text = stringResource(R.string.mijick_gallery_motion_badge),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(16.dp)
+                                        .background(
+                                            Color.Black.copy(alpha = 0.45f),
+                                            RoundedCornerShape(4.dp),
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            if (holding) {
+                                MotionVideoOverlay(
+                                    uri = motionUri,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    } else {
+                        ZoomableImage(
+                            media = media,
+                            loader = loader,
+                            onTap = { chromeVisible = !chromeVisible },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
                 GalleryMediaKind.VIDEO -> VideoViewerPage(
                     media = media,
                     active = active,
@@ -134,12 +185,23 @@ internal fun GalleryViewerScreen(
         }
 
         if (chromeVisible) {
+            val motionUri = current?.takeIf { it.kind == GalleryMediaKind.IMAGE }?.motionVideoUri
             ViewerTopBar(
                 dateLabel = formatViewerDate(current?.takenAtMillis),
                 allowShare = allowShare && current != null,
+                hasMotion = motionUri != null,
                 onBack = onClose,
-                onShare = {
+                onSharePhoto = {
                     current?.let { shareFailed = shareMedia(context, listOf(it)) }
+                },
+                onShareMotion = {
+                    val uri = motionUri ?: return@ViewerTopBar
+                    val video = current?.copy(
+                        id = uri.toString(),
+                        uri = uri,
+                        kind = GalleryMediaKind.VIDEO,
+                    ) ?: return@ViewerTopBar
+                    shareFailed = shareMedia(context, listOf(video))
                 },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -164,8 +226,10 @@ internal fun GalleryViewerScreen(
 private fun ViewerTopBar(
     dateLabel: String,
     allowShare: Boolean,
+    hasMotion: Boolean,
     onBack: () -> Unit,
-    onShare: () -> Unit,
+    onSharePhoto: () -> Unit,
+    onShareMotion: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalMijickColors.current
@@ -193,13 +257,39 @@ private fun ViewerTopBar(
                 .weight(1f)
                 .padding(horizontal = 8.dp),
         )
+        // One custom share button (Apple pattern): the menu carries still/motion sharing and
+        // "Save motion video", which iOS keeps inside its share sheet.
         if (allowShare) {
-            IconButton(onClick = onShare) {
-                Icon(
-                    imageVector = Icons.Filled.Share,
-                    contentDescription = stringResource(R.string.mijick_gallery_share),
-                    tint = colors.backgroundInverted,
-                )
+            var menuOpen by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        painter = painterResource(R.drawable.mijick_icon_share),
+                        contentDescription = stringResource(R.string.mijick_gallery_share),
+                        tint = colors.backgroundInverted,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.mijick_gallery_share_photo)) },
+                        onClick = {
+                            menuOpen = false
+                            onSharePhoto()
+                        },
+                    )
+                    if (hasMotion) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.mijick_gallery_share_motion)) },
+                            onClick = {
+                                menuOpen = false
+                                onShareMotion()
+                            },
+                        )
+                    }
+                }
             }
         }
     }
@@ -211,18 +301,25 @@ private fun ZoomableImage(
     loader: GalleryThumbnailLoader?,
     onTap: () -> Unit,
     modifier: Modifier = Modifier,
+    onHoldStart: (() -> Unit)? = null,
+    onHoldEnd: (() -> Unit)? = null,
 ) {
     var scale by remember(media.id) { mutableFloatStateOf(1f) }
     var offset by remember(media.id) { mutableStateOf(Offset.Zero) }
     var container by remember { mutableStateOf(IntSize.Zero) }
     val bitmap = rememberGalleryBitmap(media, loader, 2048)
+    // Hold-to-play (motion pairs): a press that lasts past the threshold plays the sidecar and
+    // suppresses the chrome-toggle tap; a quick press keeps the normal tap behaviour.
+    var holdMs by remember(media.id) { mutableLongStateOf(0L) }
 
     Box(
         modifier = modifier
             .onSizeChanged { container = it }
-            .pointerInput(media.id) {
+            .pointerInput(media.id, onHoldStart, onHoldEnd) {
                 detectTapGestures(
-                    onTap = { onTap() },
+                    onTap = {
+                        if (holdMs < HOLD_THRESHOLD_MS) onTap()
+                    },
                     onDoubleTap = { point ->
                         val next = if (scale > 1f) 1f else 2.5f
                         scale = next
@@ -237,6 +334,25 @@ private fun ZoomableImage(
                                 next,
                                 container,
                             )
+                        }
+                    },
+                    onPress = {
+                        if (onHoldStart == null || onHoldEnd == null) return@detectTapGestures
+                        holdMs = 0L
+                        val start = System.currentTimeMillis()
+                        val releasedEarly = withTimeoutOrNull(HOLD_THRESHOLD_MS) {
+                            tryAwaitRelease()
+                        } != null
+                        if (releasedEarly) {
+                            holdMs = System.currentTimeMillis() - start
+                        } else {
+                            holdMs = Long.MAX_VALUE
+                            onHoldStart()
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                onHoldEnd()
+                            }
                         }
                     },
                 )
@@ -466,6 +582,52 @@ private fun VideoScrubber(
     }
 }
 
+/** Hold-to-play layer: loops the sidecar MP4 with audio while the photo is held. */
+@Composable
+private fun MotionVideoOverlay(uri: android.net.Uri, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    // TextureView (not VideoView/SurfaceView): SurfaceView punches a hole behind the Compose
+    // hierarchy and renders black on several Huawei builds.
+    val textureView = remember(uri) { TextureView(context) }
+    val player = remember(uri) { MediaPlayer() }
+    DisposableEffect(uri, textureView) {
+        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                runCatching {
+                    player.setDataSource(context, uri)
+                    player.setSurface(Surface(st))
+                    player.isLooping = true
+                    player.setOnPreparedListener {
+                        it.start()
+                        Log.i(TAG, "motion overlay playing $uri")
+                    }
+                    player.setOnErrorListener { _, what, extra ->
+                        Log.w(TAG, "motion overlay error what=$what extra=$extra uri=$uri")
+                        true
+                    }
+                    player.prepareAsync()
+                }.onFailure { Log.w(TAG, "motion overlay setup failed for $uri", it) }
+            }
+
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                runCatching { player.reset() }
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+        }
+        onDispose {
+            textureView.surfaceTextureListener = null
+            runCatching { player.release() }
+        }
+    }
+    AndroidView(
+        factory = { textureView },
+        modifier = modifier.background(Color.Black),
+    )
+}
+
 @Composable
 private fun PauseGlyph(color: Color, contentDescription: String) {
     Canvas(
@@ -517,6 +679,10 @@ private fun clampOffset(offset: Offset, scale: Float, container: IntSize): Offse
         offset.y.coerceIn(-maxY, maxY),
     )
 }
+
+/** Presses shorter than this stay ordinary taps (chrome toggle); longer ones play motion. */
+private const val HOLD_THRESHOLD_MS = 250L
+private const val TAG = "GalleryViewer"
 
 private fun formatViewerDate(takenAtMillis: Long?): String {
     if (takenAtMillis == null) return ""

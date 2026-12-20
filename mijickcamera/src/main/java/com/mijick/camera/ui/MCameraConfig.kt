@@ -51,6 +51,12 @@ data class MCameraConfig(
     // Actions
     val onImageCaptured: (Bitmap, MCameraController) -> Unit = { _, _ -> },
     val onVideoCaptured: (Uri, MCameraController) -> Unit = { _, _ -> },
+    /**
+     * Motion Snapshot pair (docs/motion_snapshot.md §6): fires **instead of** [onImageCaptured]
+     * when photo + sidecar MP4 were produced. The String is the shared `capture_<millis>`
+     * basename; hosts that enable motion must implement this or photos are dropped.
+     */
+    val onMotionCaptured: (Bitmap, Uri, String, MCameraController) -> Unit = { _, _, _, _ -> },
     val closeMCameraAction: () -> Unit = {},
 
     // Initial values (iOS `setCameraOutputType` … `setGridVisibility`)
@@ -67,6 +73,9 @@ data class MCameraConfig(
     val cameraFilters: List<CameraFilter> = emptyList(),
     val mirrorOutput: Boolean = false,
     val gridVisible: Boolean = true,
+
+    /** Starts with the Motion Snapshot sidecar capture on (Photo mode only). */
+    val motionSnapshotEnabled: Boolean = false,
 
     // iOS `lockCameraInPortraitOrientation`
     val lockInPortrait: Boolean = false,
@@ -91,6 +100,7 @@ data class MCameraConfig(
         cameraFilters = cameraFilters,
         mirrorOutput = mirrorOutput,
         isGridVisible = gridVisible,
+        isMotionEnabled = motionSnapshotEnabled,
         orientationLocked = lockInPortrait,
     )
 }

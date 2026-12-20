@@ -124,7 +124,20 @@ class GalleryManager internal constructor(
         val items = _state.value.items.filter { it.id in ids }
         if (items.isEmpty()) return
 
-        when (val result = source.delete(items)) {
+        // Deleting a motion photo must take its sidecar MP4 with it (docs/motion_snapshot.md).
+        val expanded = items.flatMap { media ->
+            val sidecar = media.motionVideoUri?.let { uri ->
+                media.copy(
+                    id = uri.toString(),
+                    uri = uri,
+                    kind = com.mijick.camera.core.GalleryMediaKind.VIDEO,
+                    motionVideoUri = null,
+                )
+            }
+            listOfNotNull(media, sidecar)
+        }
+
+        when (val result = source.delete(expanded)) {
             GalleryDeleteResult.Success -> {
                 _state.update { it.copy(selection = emptySet()) }
                 reload()
@@ -183,8 +196,11 @@ class GalleryManager internal constructor(
             }
             when (result) {
                 is GalleryLoadResult.Success -> {
+                    val paired = withContext(Dispatchers.Default) {
+                        com.mijick.camera.core.GalleryMotionPairing.pair(result.items)
+                    }
                     val groups = withContext(Dispatchers.Default) {
-                        GalleryGrouping.group(result.items)
+                        GalleryGrouping.group(paired)
                     }
                     // Keep the flat list in display order so grid indices map onto viewer pages.
                     val ordered = groups.flatMap { group -> group.items }

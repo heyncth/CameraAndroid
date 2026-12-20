@@ -78,6 +78,21 @@ internal object ResolutionSelectors {
             .build()
 
     /**
+     * Motion Snapshot analysis stream: 4:3 near-720p. Small enough for a 15 fps JPEG compress
+     * on one thread, large enough that the sidecar video is not thumbnail quality.
+     */
+    fun analysisResolutionSelector(): ResolutionSelector =
+        ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    targetSize(CameraResolution.HD_720),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                ),
+            )
+            .build()
+
+    /**
      * Tier 1 (concurrent): 1440p is the largest JPEG Android guarantees while a second camera also
      * streams a viewfinder, so asking for more would only produce a silent fallback.
      */

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- iOS-style share glyph: arrow up out of an open box. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M12,3.5 L12,14.5 M8.8,6.7 L12,3.5 L15.2,6.7 M7.5,10 L5.5,10 L5.5,20.5 L18.5,20.5 L18.5,10 L16.5,10" />
+</vector>

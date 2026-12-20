@@ -81,56 +81,6 @@ class FileDirectoryMediaSource(
             if (failed.isEmpty()) GalleryDeleteResult.Success else GalleryDeleteResult.Partial(failed)
         }
 
-    private fun File.toGalleryMedia(): GalleryMedia {
-        val kind = if (extension.lowercase(Locale.US) in VIDEO_EXTENSIONS) {
-            GalleryMediaKind.VIDEO
-        } else {
-            GalleryMediaKind.IMAGE
-        }
-        return GalleryMedia(
-            id = absolutePath,
-            uri = Uri.fromFile(this),
-            takenAtMillis = lastModified(),
-            kind = kind,
-            displayName = name,
-        )
-    }
-
-    /** Opens the file: an image header read, or a container parse for a video. */
-    private fun File.readDetails(media: GalleryMedia): GalleryMedia {
-        var durationMillis: Long? = null
-        var width = 0
-        var height = 0
-
-        if (media.kind == GalleryMediaKind.VIDEO) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(absolutePath)
-                durationMillis = retriever
-                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    ?.toLongOrNull()
-                    ?.takeIf { it > 0 }
-                width = retriever
-                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                    ?.toIntOrNull() ?: 0
-                height = retriever
-                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                    ?.toIntOrNull() ?: 0
-            } catch (_: Throwable) {
-                // A corrupt video still shows a tile; the viewer reports playback failure.
-            } finally {
-                runCatching { retriever.release() }
-            }
-        } else {
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            runCatching { BitmapFactory.decodeFile(absolutePath, options) }
-            width = options.outWidth.coerceAtLeast(0)
-            height = options.outHeight.coerceAtLeast(0)
-        }
-
-        return media.copy(durationMillis = durationMillis, width = width, height = height)
-    }
-
     companion object {
         val DEFAULT_EXTENSIONS: Set<String> =
             setOf("jpg", "jpeg", "png", "webp", "mp4", "webm", "3gp", "m4v")
@@ -139,11 +89,68 @@ class FileDirectoryMediaSource(
     }
 }
 
+/** File-backed item: id is the absolute path, uri is `file://`. */
+internal fun File.toGalleryMedia(): GalleryMedia {
+    val kind = if (extension.lowercase(Locale.US) in FileDirectoryMediaSource.VIDEO_EXTENSIONS) {
+        GalleryMediaKind.VIDEO
+    } else {
+        GalleryMediaKind.IMAGE
+    }
+    return GalleryMedia(
+        id = absolutePath,
+        uri = Uri.fromFile(this),
+        takenAtMillis = lastModified(),
+        kind = kind,
+        displayName = name,
+    )
+}
+
+/** Opens the file: an image header read, or a container parse for a video. */
+internal fun File.readDetails(media: GalleryMedia): GalleryMedia {
+    var durationMillis: Long? = null
+    var width = 0
+    var height = 0
+
+    if (media.kind == GalleryMediaKind.VIDEO) {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(absolutePath)
+            durationMillis = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.takeIf { it > 0 }
+            width = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: 0
+            height = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: 0
+        } catch (_: Throwable) {
+            // A corrupt video still shows a tile; the viewer reports playback failure.
+        } finally {
+            runCatching { retriever.release() }
+        }
+    } else {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeFile(absolutePath, options) }
+        width = options.outWidth.coerceAtLeast(0)
+        height = options.outHeight.coerceAtLeast(0)
+    }
+
+    return media.copy(durationMillis = durationMillis, width = width, height = height)
+}
+
 /**
  * Read-only MediaStore source. The consuming app owns the storage permission declarations;
  * the library manifest intentionally declares none (`docs/gallery.md` §5.2).
+ *
+ * [localPhotoDirs] merges app-owned photo directories (e.g. motion snapshots hidden from the
+ * stock gallery) into the same list so pairing and grouping see one timeline.
  */
-class MediaStoreMediaSource(private val context: Context) : GalleryMediaSource {
+class MediaStoreMediaSource(
+    private val context: Context,
+    private val localPhotoDirs: List<File> = emptyList(),
+) : GalleryMediaSource {
 
     override val requiresReadPermission: Boolean get() = true
 
@@ -151,8 +158,9 @@ class MediaStoreMediaSource(private val context: Context) : GalleryMediaSource {
         try {
             val images = queryImages()
             val videos = queryVideos()
+            val local = localPhotos()
             GalleryLoadResult.Success(
-                (images + videos)
+                (images + videos + local)
                     .sortedByDescending { it.takenAtMillis }
                     .take(MAX_ITEMS)
             )
@@ -165,14 +173,41 @@ class MediaStoreMediaSource(private val context: Context) : GalleryMediaSource {
         }
     }
 
+    override suspend fun enrich(items: List<GalleryMedia>): List<GalleryMedia> =
+        withContext(Dispatchers.IO) {
+            items.map { media ->
+                if (media.uri.scheme == "file") {
+                    val file = File(media.id)
+                    if (file.isFile) file.readDetails(media) else media
+                } else {
+                    media
+                }
+            }
+        }
+
     override suspend fun delete(items: List<GalleryMedia>): GalleryDeleteResult =
         withContext(Dispatchers.IO) {
             val failed = items.filterNot { media ->
-                runCatching { context.contentResolver.delete(media.uri, null, null) > 0 }
-                    .getOrDefault(false)
+                if (media.uri.scheme == "file") {
+                    media.uri.path?.let(::File)?.delete() == true
+                } else {
+                    runCatching { context.contentResolver.delete(media.uri, null, null) > 0 }
+                        .getOrDefault(false)
+                }
             }.map { it.id }
             if (failed.isEmpty()) GalleryDeleteResult.Success else GalleryDeleteResult.Partial(failed)
         }
+
+    private fun localPhotos(): List<GalleryMedia> = localPhotoDirs
+        .asSequence()
+        .filter { it.isDirectory }
+        .flatMap { dir ->
+            dir.listFiles().orEmpty().asSequence()
+                .filter { it.isFile }
+                .filter { it.extension.lowercase(Locale.US) in PHOTO_EXTENSIONS }
+        }
+        .map { it.toGalleryMedia() }
+        .toList()
 
     private fun queryImages(): List<GalleryMedia> {
         val projection = arrayOf(
@@ -253,6 +288,7 @@ class MediaStoreMediaSource(private val context: Context) : GalleryMediaSource {
 
     private companion object {
         private const val MAX_ITEMS = 5_000
+        private val PHOTO_EXTENSIONS: Set<String> = setOf("jpg", "jpeg", "png", "webp")
 
         /**
          * Newest first, with the `date_added` fallback folded in: a plain `DATE_TAKEN DESC` sort

@@ -53,6 +53,8 @@ internal data class CameraChromeModel(
     /** Mirrored selfie output toggle; only shown when [canMirror]. */
     val isMirrored: Boolean = false,
     val canMirror: Boolean = false,
+    /** Motion Snapshot sidecar capture on/off (Photo mode only). */
+    val isMotionEnabled: Boolean = false,
     val zoomPresets: List<Float> = emptyList(),
     val zoomFactor: Float = 1f,
 )
@@ -71,6 +73,7 @@ internal fun CameraManagerAttributes.toChromeModel(): CameraChromeModel = Camera
     hasLight = isFlashAvailable,
     isMirrored = mirrorOutput,
     canMirror = cameraPosition == CameraPosition.FRONT,
+    isMotionEnabled = isMotionEnabled,
     zoomPresets = zoomPresets,
     zoomFactor = zoomFactor,
 )
@@ -86,6 +89,7 @@ internal data class CameraBarVisibility(
     val light: Boolean = true,
     val grid: Boolean = true,
     val mirror: Boolean = true,
+    val motion: Boolean = true,
 )
 
 /** Modes offered by the row, in display order. */
@@ -109,6 +113,7 @@ internal fun CameraTopBar(
     onGrid: () -> Unit,
     onMirror: () -> Unit,
     onFlash: () -> Unit,
+    onMotion: () -> Unit = {},
     modifier: Modifier = Modifier,
     leading: (@Composable () -> Unit)? = null,
 ) {
@@ -193,6 +198,31 @@ internal fun CameraTopBar(
                         backgroundColor = colors.backgroundSecondary,
                         rotationDegrees = iconAngle,
                         onClick = onMirror,
+                    )
+                }
+                if (
+                    visibility.motion &&
+                    model.outputType == CameraOutputType.PHOTO &&
+                    model.isSessionRunning
+                ) {
+                    MijickTopButton(
+                        icon = painterResource(
+                            if (model.isMotionEnabled) R.drawable.mijick_icon_motion_on
+                            else R.drawable.mijick_icon_motion_off
+                        ),
+                        contentDescription = stringResource(R.string.mijick_camera_motion),
+                        stateDescription = stringResource(
+                            if (model.isMotionEnabled) R.string.mijick_camera_motion_on
+                            else R.string.mijick_camera_motion_off
+                        ),
+                        iconTint = if (model.isMotionEnabled) {
+                            colors.backgroundYellow
+                        } else {
+                            colors.backgroundInverted
+                        },
+                        backgroundColor = colors.backgroundSecondary,
+                        rotationDegrees = iconAngle,
+                        onClick = onMotion,
                     )
                 }
                 if (

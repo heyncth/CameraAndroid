@@ -33,6 +33,7 @@ data class DefaultScreenButtonsConfig(
     val lightButtonAllowed: Boolean = true,
     val flipButtonAllowed: Boolean = true,
     val gridButtonAllowed: Boolean = true,
+    val motionButtonAllowed: Boolean = true,
     val galleryButtonAllowed: Boolean = true,
     val onGalleryClick: (() -> Unit)? = null,
     val galleryThumbnail: ImageBitmap? = null,
@@ -71,6 +72,7 @@ fun DefaultCameraScreen(
             light = config.lightButtonAllowed,
             grid = config.gridButtonAllowed,
             mirror = config.flipButtonAllowed,
+            motion = config.motionButtonAllowed,
         )
     }
 
@@ -96,6 +98,7 @@ fun DefaultCameraScreen(
                     onGrid = { manager.setGridVisibility(!state.isGridVisible) },
                     onMirror = { manager.setMirrorOutput(!state.mirrorOutput) },
                     onFlash = { manager.setFlashMode(state.flashMode.next()) },
+                    onMotion = { manager.setMotionEnabled(!state.isMotionEnabled) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

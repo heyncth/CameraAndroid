@@ -23,6 +23,9 @@
     <string name="mijick_camera_grid_on">Grid on</string>
     <string name="mijick_camera_grid_off">Grid off</string>
     <string name="mijick_camera_mirror">Mirror output</string>
+    <string name="mijick_camera_motion">Motion Snapshot</string>
+    <string name="mijick_camera_motion_on">Motion Snapshot on</string>
+    <string name="mijick_camera_motion_off">Motion Snapshot off</string>
     <string name="mijick_camera_retake">Retake</string>
     <string name="mijick_camera_accept">Save</string>
     <string name="mijick_camera_focus_indicator">Focus point</string>
@@ -61,6 +64,14 @@
     <string name="mijick_gallery_photo_item">Photo</string>
     <string name="mijick_gallery_video_item">Video</string>
     <string name="mijick_gallery_cannot_play">Can\u2019t play this video</string>
+
+    <!-- Motion Snapshot (docs/motion_snapshot.md) -->
+    <string name="mijick_gallery_motion_badge">Motion</string>
+    <string name="mijick_gallery_motion_play">Hold to play motion</string>
+    <string name="mijick_gallery_motion_stop">Release to stop</string>
+    <string name="mijick_gallery_share_photo">Share photo</string>
+    <string name="mijick_gallery_share_motion">Share motion video</string>
+    <string name="mijick_gallery_motion_unavailable">Motion video unavailable</string>
 
     <!-- Dual photo (docs/dual_photo.md) -->
     <string name="mijick_dual_selfie_unavailable">Preview unavailable</string>

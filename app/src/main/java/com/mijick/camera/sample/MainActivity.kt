@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
             resolution = CameraResolution.HD_1080,
             frameRate = 30,
             gridVisible = true,
+            motionSnapshotEnabled = true,
             capturedMediaScreen = null,
             cameraScreen = { manager, close ->
                 DefaultCameraScreen(
@@ -81,6 +82,19 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             },
+            onMotionCaptured = { bitmap, videoUri, baseName, controller ->
+                // Photo + sidecar MP4 share the basename so the gallery can pair them.
+                // The jpg goes app-private: stock gallery then shows only the mp4.
+                saveScope.launch {
+                    val savedPhoto = saveImage(bitmap, "$baseName.jpg", privateDir = true)
+                    saveVideo(videoUri, "$baseName.mp4")
+                    withContext(Dispatchers.Main) {
+                        if (savedPhoto) lastThumbnail.value = bitmap.asImageBitmap()
+                        controller.refreshGallery()
+                        controller.reopenCameraScreen()
+                    }
+                }
+            },
             onVideoCaptured = { uri, controller ->
                 saveScope.launch {
                     saveVideo(uri)
@@ -93,7 +107,10 @@ class MainActivity : ComponentActivity() {
             },
             closeMCameraAction = { finish() },
             gallery = MCameraGalleryConfig(
-                source = MediaStoreMediaSource(this),
+                source = MediaStoreMediaSource(
+                    this,
+                    localPhotoDirs = listOf(motionPhotoDir),
+                ),
             ),
         )
 
@@ -123,9 +140,20 @@ class MainActivity : ComponentActivity() {
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), REQUEST_STORAGE)
     }
 
-    private fun saveImage(bitmap: Bitmap): Boolean = runCatching {
-        val name = "capture_${System.currentTimeMillis()}.jpg"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    /** App-private home of motion photos: never scanned, so the stock gallery shows only the mp4. */
+    private val motionPhotoDir: File get() = File(filesDir, "motion_photos")
+
+    private fun saveImage(
+        bitmap: Bitmap,
+        name: String = "capture_${System.currentTimeMillis()}.jpg",
+        privateDir: Boolean = false,
+    ): Boolean = runCatching {
+        if (privateDir) {
+            motionPhotoDir.mkdirs()
+            FileOutputStream(File(motionPhotoDir, name)).use { stream ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, name)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
@@ -144,15 +172,18 @@ class MainActivity : ComponentActivity() {
             }
             MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
         }
-        Log.i(TAG, "Image saved to stock gallery as $name")
+        Log.i(
+            TAG,
+            if (privateDir) "Motion photo saved app-private as $name"
+            else "Image saved to stock gallery as $name",
+        )
         true
     }.getOrElse { error ->
         Log.e(TAG, "Could not save the captured image", error)
         false
     }
 
-    private fun saveVideo(uri: Uri): Boolean = runCatching {
-        val name = "capture_${System.currentTimeMillis()}.mp4"
+    private fun saveVideo(uri: Uri, name: String = "capture_${System.currentTimeMillis()}.mp4"): Boolean = runCatching {
         contentResolver.openInputStream(uri)?.use { input ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {

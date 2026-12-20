@@ -25,6 +25,8 @@ data class CameraManagerAttributes(
     val cameraFilters: List<CameraFilter> = emptyList(),
     val mirrorOutput: Boolean = false,
     val isGridVisible: Boolean = true,
+    /** Motion Snapshot capture (docs/motion_snapshot.md); Photo mode only. */
+    val isMotionEnabled: Boolean = false,
 
     val deviceOrientation: DeviceOrientation = PORTRAIT,
     val orientationLocked: Boolean = false,
