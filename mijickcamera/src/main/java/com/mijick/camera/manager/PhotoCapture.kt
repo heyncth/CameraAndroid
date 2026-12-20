@@ -7,6 +7,8 @@ import androidx.camera.core.ImageProxy
 import com.mijick.camera.core.CameraOutputType
 import com.mijick.camera.core.MCameraError
 import com.mijick.camera.core.MCameraMedia
+import com.mijick.camera.enhance.AutoEnhancer
+import com.mijick.camera.enhance.ShotMeta
 import com.mijick.camera.motion.MotionCaptureEngine
 import com.mijick.camera.motion.MotionPending
 import com.mijick.camera.motion.MotionVideoEncoder
@@ -29,6 +31,8 @@ internal fun CameraManager.takePicture() {
     val imageCapture = this.imageCapture ?: return
     previewView?.display?.rotation?.let { imageCapture.targetRotation = it }
     val state = attributes.value
+    // Shutter-moment snapshot: last CaptureResult + current zoom, not a later preview frame.
+    val meta = shotMeta()
     val motionActive = state.isMotionEnabled && state.outputType == CameraOutputType.PHOTO
     val generation = if (motionActive) motion.beginCapture(System.nanoTime()) else null
 
@@ -47,16 +51,16 @@ internal fun CameraManager.takePicture() {
                 }
 
                 if (generation == null) {
-                    setCapturedMedia(MCameraMedia.of(bitmap))
+                    enhanceAndDeliver(bitmap, meta)
                     return
                 }
                 // A stale generation (rebind/cancel/timeout) delivers the photo plain (docs §5).
                 val accepted = motion.onJpeg(generation, anchorRawNs, System.nanoTime())
                 if (!accepted) {
-                    setCapturedMedia(MCameraMedia.of(bitmap))
+                    enhanceAndDeliver(bitmap, meta)
                     return
                 }
-                watchPostRoll(generation, bitmap)
+                watchPostRoll(generation, bitmap, meta)
             }
 
             override fun onError(exception: ImageCaptureException) {
@@ -69,8 +73,26 @@ internal fun CameraManager.takePicture() {
     )
 }
 
+/**
+ * Background auto-enhance (docs/auto_enhance.md) then hand off; timeout or failure keeps the
+ * original bitmap. Motion pairs skip this — V1 enhances only plain key photos.
+ */
+private fun CameraManager.enhanceAndDeliver(bitmap: Bitmap, meta: ShotMeta) {
+    scope.launch {
+        setCapturedMedia(MCameraMedia.of(enhanceKeyPhoto(bitmap, meta)))
+    }
+}
+
+private suspend fun CameraManager.enhanceKeyPhoto(bitmap: Bitmap, meta: ShotMeta): Bitmap =
+    AutoEnhancer.enhanceWithTimeout(
+        bitmap = bitmap,
+        meta = meta,
+        mode = attributes.value.enhanceMode,
+        timeoutMs = ENHANCE_TIMEOUT_MS,
+    ) ?: bitmap
+
 /** Drives the post-roll poll until the engine freezes the data or aborts. */
-private fun CameraManager.watchPostRoll(generation: Int, bitmap: Bitmap) {
+private fun CameraManager.watchPostRoll(generation: Int, bitmap: Bitmap, meta: ShotMeta) {
     scope.launch {
         while (true) {
             delay(POLL_INTERVAL_MS)
@@ -78,7 +100,7 @@ private fun CameraManager.watchPostRoll(generation: Int, bitmap: Bitmap) {
                 MotionCaptureEngine.Result.Pending -> Unit
 
                 MotionCaptureEngine.Result.Aborted -> {
-                    setCapturedMedia(MCameraMedia.of(bitmap))
+                    setCapturedMedia(MCameraMedia.of(enhanceKeyPhoto(bitmap, meta)))
                     return@launch
                 }
 
@@ -116,3 +138,6 @@ private suspend fun CameraManager.deliverMotionPair(
 }
 
 private const val POLL_INTERVAL_MS = 100L
+
+/** Auto-enhance budget per key photo; over budget the original bitmap is delivered. */
+private const val ENHANCE_TIMEOUT_MS = 1500L

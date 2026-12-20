@@ -75,13 +75,13 @@ class RollingFrameBuffer(
         /** Ring window: post-roll + slack for JPEG latency so the pre slice survives `takePicture`. */
         const val WINDOW_NS = 3_500_000_000L
 
-        /** 24 fps accept cap (41.7 ms). */
-        const val MIN_INTERVAL_NS = 41_666_667L
+        /** 30 fps accept cap (33.3 ms): VFR (14, 30) AE can deliver up to 30 fps. */
+        const val MIN_INTERVAL_NS = 33_333_334L
 
         /** An accepted-frame jump beyond this is an analyzer stall, not sampling. */
         const val GAP_THRESHOLD_NS = 100_000_000L
 
-        /** 3.5 s window × 24 fps × ~75 KB at q70 ≈ 6.3 MB; 7.5 MB leaves headroom. */
+        /** 3.5 s window × up to 30 fps × ~75 KB at q70 ≈ 7.9 MB; 7.5 MB cap trims oldest. */
         const val FRAME_MAX_BYTES = 7_500_000L
         const val PCM_MAX_BYTES = 2_000_000L
 

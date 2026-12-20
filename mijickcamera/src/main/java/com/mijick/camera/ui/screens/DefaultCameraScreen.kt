@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mijick.camera.core.DeviceOrientation
 import com.mijick.camera.core.next
+import com.mijick.camera.enhance.EnhanceMode
 import com.mijick.camera.manager.CameraManager
 import com.mijick.camera.theme.LocalMijickColors
 import com.mijick.camera.ui.components.CameraBarVisibility
@@ -34,6 +35,7 @@ data class DefaultScreenButtonsConfig(
     val flipButtonAllowed: Boolean = true,
     val gridButtonAllowed: Boolean = true,
     val motionButtonAllowed: Boolean = true,
+    val enhanceButtonAllowed: Boolean = true,
     val galleryButtonAllowed: Boolean = true,
     val onGalleryClick: (() -> Unit)? = null,
     val galleryThumbnail: ImageBitmap? = null,
@@ -73,6 +75,7 @@ fun DefaultCameraScreen(
             grid = config.gridButtonAllowed,
             mirror = config.flipButtonAllowed,
             motion = config.motionButtonAllowed,
+            enhance = config.enhanceButtonAllowed,
         )
     }
 
@@ -99,6 +102,15 @@ fun DefaultCameraScreen(
                     onMirror = { manager.setMirrorOutput(!state.mirrorOutput) },
                     onFlash = { manager.setFlashMode(state.flashMode.next()) },
                     onMotion = { manager.setMotionEnabled(!state.isMotionEnabled) },
+                    onEnhance = {
+                        manager.setEnhanceMode(
+                            if (state.enhanceMode == EnhanceMode.VIVID) {
+                                EnhanceMode.NATURAL
+                            } else {
+                                EnhanceMode.VIVID
+                            },
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

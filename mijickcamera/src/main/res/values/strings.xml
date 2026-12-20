@@ -26,6 +26,10 @@
     <string name="mijick_camera_motion">Motion Snapshot</string>
     <string name="mijick_camera_motion_on">Motion Snapshot on</string>
     <string name="mijick_camera_motion_off">Motion Snapshot off</string>
+    <!-- Auto-enhance (docs/auto_enhance.md) -->
+    <string name="mijick_camera_vivid">Vivid colors</string>
+    <string name="mijick_camera_vivid_on">Vivid colors on</string>
+    <string name="mijick_camera_vivid_off">Vivid colors off</string>
     <string name="mijick_camera_retake">Retake</string>
     <string name="mijick_camera_accept">Save</string>
     <string name="mijick_camera_focus_indicator">Focus point</string>

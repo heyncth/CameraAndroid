@@ -22,7 +22,7 @@ export). Device validation pending — encoder and A/V sync need a real camera r
 
 ```
 Motion ON → rebind: Preview + ImageCapture + ImageAnalysis (VideoCapture unbound)
-            RollingFrameBuffer: YUV → JPEG ring (15 fps cap, byte caps) + PCM ring
+            RollingFrameBuffer: YUV → JPEG ring (30 fps cap, byte caps) + PCM ring
 
 Shutter  → engine.beginCapture (generation++)
 JPEG     → anchor = image.imageInfo.timestamp (session clock)
@@ -102,12 +102,14 @@ races.
 
 ## 4. Buffer policy
 
-- Frame ring: window 3.5 s (covers JPEG latency), 24 fps accept cap (41.7 ms), byte cap 7.5 MB,
-  prune oldest on either bound. q70 analysis JPEG ≈ 60–75 KB → 84 frames ≈ 6.3 MB fits.
+- Frame ring: window 3.5 s (covers JPEG latency), 30 fps accept cap (33.3 ms), byte cap 7.5 MB,
+  prune oldest on either bound. q70 analysis JPEG ≈ 60–75 KB → 105 frames ≈ 7.9 MB; the byte cap
+  trims the oldest frames.
 - The analyzer gates with `wouldAccept` **before** any pixel work — frames the ring would
   reject cost only the timestamp check.
-- Rotation and mirror are stored per frame and applied by the encoder (once per captured
-  frame), keeping them off the analysis hot path.
+- Rotation and mirror are stored per frame, off the analysis hot path. Rotation goes into the
+  MP4 orientation hint (`MediaMuxer.setOrientationHint`), so the encoder does not rotate pixels;
+  only the front-camera mirror is still flipped per encoded frame.
 - Gap detection: accepted-frame jump > 100 ms counts as a gap (distinguishes analyzer stalls
   from intentional sampling). Gap rate > 20 % → lower JPEG quality / fps (constant, Phase 3).
 - PCM ring: window 3.5 s, byte cap 2 MB.
@@ -162,7 +164,7 @@ and export (Phase 4) — all three landed later:
 
 | Phase | Files |
 |---|---|
-| 2 | `motion/MotionVideoEncoder.kt` — encode-then-mux, csd from output formats, `MediaMetadataRetriever` read-back (≥ 75 % of span), video-only fallback, temp file deleted on any failure |
+| 2 | `motion/MotionVideoEncoder.kt` — encode-then-mux on the real sensor-timestamp timeline (VFR-safe PTS), H.264 `KEY_FRAME_RATE` 30, MP4 rotation via `setOrientationHint`, csd from output formats, `MediaMetadataRetriever` read-back (≥ 75 % of span), video-only fallback, temp file deleted on any failure, total encode ms logged |
 | 3 | `manager/MotionSession.kt` (analysis executor, clock bind per rebind, AudioRecord reader with MAPPED→ARRIVAL_FALLBACK anchor, drift probe), `CameraManager` (motion rebind swaps VideoCapture↔ImageAnalysis, `setMotionEnabled`, mode-switch force-off), `PhotoCapture` (shutter→engine→poll→encode→`setCapturedMedia`), `MCameraConfig.motionSnapshotEnabled` + `onMotionCaptured`, top-bar toggle (vector icons, Photo mode only) |
 | 4 | `GalleryMotionPairing` (`capture_*` basename pass; sidecars hidden, linked onto photo), delete expands to the pair, grid badge, viewer hold-to-play (250 ms threshold, TextureView + MediaPlayer loop), custom share menu (share still / share motion), demo `onMotionCaptured` saves the jpg app-private (`filesDir/motion_photos`) and the mp4 to `DCIM/Camera`; `MediaStoreMediaSource(localPhotoDirs)` merges the private dir into the grid |
 
@@ -172,9 +174,10 @@ Known implementation notes:
   ~2–4 s after the shutter (post-roll + encode). No instant photo callback when motion is on.
 - Analysis JPEG quality is a constant (70) sized for the 24 fps / 7.5 MB ring; gap-rate
   adaptation skipped (shortcut: raise quality / lower fps if the device shows > 20 % gaps).
-- 24 fps was chosen over 30 as the max safe slide: 41.7 ms budget covers CameraX `toBitmap`
-  (libyuv) + JPEG compress on API 29 hardware; 30 fps needs q60 + 8 MB and gaps under heat.
-  Camera AE is not forced — low light stretches exposure and the ring is VFR-tolerant.
+- Motion runs VFR: `CONTROL_AE_TARGET_FPS_RANGE` (14, 30) is set on the Motion `ImageAnalysis`
+  path, the ring accepts up to 30 fps, and each frame keeps its real sensor timestamp as PTS.
+  In bright light AE uses up to 30 fps; in low light it drops toward 14 fps for exposure. The
+  7.5 MB byte cap trims the oldest frames when 30 fps fills the 3.5 s window.
 - Pairing only matches `capture_*` basenames so other apps' same-named jpg/mp4 stay independent.
 - Motion jpgs live in app-private storage: they vanish with uninstall (no MediaStore backup);
   only the mp4 is durable shared storage. Old test jpgs already in `DCIM/Camera` stay visible

@@ -1,6 +1,7 @@
 package com.mijick.camera.core
 
 import com.mijick.camera.core.DeviceOrientation.PORTRAIT
+import com.mijick.camera.enhance.EnhanceMode
 
 data class CameraManagerAttributes(
     val capturedMedia: MCameraMedia? = null,
@@ -27,6 +28,8 @@ data class CameraManagerAttributes(
     val isGridVisible: Boolean = true,
     /** Motion Snapshot capture (docs/motion_snapshot.md); Photo mode only. */
     val isMotionEnabled: Boolean = false,
+    /** Key-photo auto-enhance profile (docs/auto_enhance.md); NATURAL is always on. */
+    val enhanceMode: EnhanceMode = EnhanceMode.NATURAL,
 
     val deviceOrientation: DeviceOrientation = PORTRAIT,
     val orientationLocked: Boolean = false,

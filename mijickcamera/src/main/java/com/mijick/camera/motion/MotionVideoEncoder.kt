@@ -8,6 +8,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.nio.ByteBuffer
@@ -40,6 +41,7 @@ class MotionVideoEncoder {
      * and the first audio chunk, so both tracks start at ≥ 0 on one timeline.
      */
     fun encode(pending: MotionPending, outFile: File): Result {
+        val startedMs = SystemClock.elapsedRealtime()
         val videoInput = pending.preFrames + pending.postFrames
         if (videoInput.isEmpty()) {
             outFile.delete()
@@ -51,6 +53,7 @@ class MotionVideoEncoder {
                 pending.preAudio.firstOrNull()?.startSessionNs ?: Long.MAX_VALUE,
                 pending.postAudio.firstOrNull()?.startSessionNs ?: Long.MAX_VALUE,
             )
+            val orientationHint = orientationHintFor(videoInput.first())
             val videoTrack = encodeVideo(videoInput, originNs) ?: run {
                 outFile.delete()
                 return Result.Failed
@@ -60,7 +63,7 @@ class MotionVideoEncoder {
             } else {
                 runCatching { encodeAudio(pending, originNs) }.getOrNull()
             }
-            mux(outFile, videoTrack, audioTrack) ?: run {
+            mux(outFile, videoTrack, audioTrack, orientationHint) ?: run {
                 outFile.delete()
                 return Result.Failed
             }
@@ -74,17 +77,27 @@ class MotionVideoEncoder {
             Log.w(TAG, "motion encode failed", t)
             outFile.delete()
             Result.Failed
+        } finally {
+            Log.d(
+                TAG,
+                "encode total=${SystemClock.elapsedRealtime() - startedMs}ms frames=${videoInput.size}",
+            )
         }
+    }
+
+    /** MP4 orientation hint (clockwise degrees) from the first frame's sensor rotation. */
+    private fun orientationHintFor(frame: MotionFrame): Int {
+        val normalized = ((frame.rotationDegrees % 360) + 360) % 360
+        return ((normalized + 45) / 90 * 90) % 360
     }
 
     // ------------------------------------------------------------------- video
 
     private fun encodeVideo(frames: List<MotionFrame>, originNs: Long): EncodedTrack? {
         val first = decode(frames.first().jpegBytes) ?: return null
-        val orientedFirst = orient(first, frames.first())
-        val width = orientedFirst.width and 1.inv()
-        val height = orientedFirst.height and 1.inv()
-        orientedFirst.recycle()
+        val width = first.width and 1.inv()
+        val height = first.height and 1.inv()
+        first.recycle()
         if (width <= 0 || height <= 0) return null
 
         val codec = createVideoCodec(width, height) ?: return null
@@ -120,9 +133,9 @@ class MotionVideoEncoder {
                                         inputDone = true
                                         aborted = true
                                     } else {
-                                        val oriented = orient(bitmap, frame)
-                                        val yuv = bitmapToYuv(oriented, colorFormat, width, height)
-                                        oriented.recycle()
+                                        val prepared = mirrorIfNeeded(bitmap, frame)
+                                        val yuv = bitmapToYuv(prepared, colorFormat, width, height)
+                                        prepared.recycle()
                                         codec.getInputBuffer(inIndex)?.apply {
                                             clear()
                                             put(yuv)
@@ -265,10 +278,16 @@ class MotionVideoEncoder {
 
     // -------------------------------------------------------------------- mux
 
-    private fun mux(outFile: File, video: EncodedTrack, audio: EncodedTrack?): File? = try {
+    private fun mux(
+        outFile: File,
+        video: EncodedTrack,
+        audio: EncodedTrack?,
+        orientationHint: Int,
+    ): File? = try {
         val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var started = false
         try {
+            runCatching { muxer.setOrientationHint(orientationHint) }
             val videoTrack = muxer.addTrack(video.format)
             val audioTrack = audio?.let { muxer.addTrack(it.format) } ?: -1
             muxer.start()
@@ -340,28 +359,19 @@ class MotionVideoEncoder {
     }.getOrNull()
 
     /**
-     * Applies the frame's deferred rotation and mirror (captured on the analysis hot path,
-     * paid here once per encoded frame). Recycles [source] when a new bitmap is produced.
+     * Front-camera frames are stored unmirrored and flipped here; rotation is not done per
+     * pixel — it rides in the MP4 orientation hint (`MediaMuxer.setOrientationHint`).
+     * Recycles [source] when a new bitmap is produced.
      */
-    private fun orient(source: Bitmap, frame: MotionFrame): Bitmap {
-        var out = source
-        if (frame.rotationDegrees != 0) {
-            val matrix = Matrix().apply { postRotate(frame.rotationDegrees.toFloat()) }
-            val rotated = Bitmap.createBitmap(out, 0, 0, out.width, out.height, matrix, true)
-            if (rotated !== out) {
-                out.recycle()
-                out = rotated
-            }
+    private fun mirrorIfNeeded(source: Bitmap, frame: MotionFrame): Bitmap {
+        if (!frame.mirrored) return source
+        val matrix = Matrix().apply { postScale(-1f, 1f) }
+        val flipped = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        if (flipped !== source) {
+            source.recycle()
+            return flipped
         }
-        if (frame.mirrored) {
-            val matrix = Matrix().apply { postScale(-1f, 1f) }
-            val flipped = Bitmap.createBitmap(out, 0, 0, out.width, out.height, matrix, true)
-            if (flipped !== out) {
-                out.recycle()
-                out = flipped
-            }
-        }
-        return out
+        return source
     }
 
     /** BT.601 full-range conversion to the codec's 4:2:0 layout (NV12 or I420). */
@@ -403,7 +413,7 @@ class MotionVideoEncoder {
         private const val TIMEOUT_US = 10_000L
         private const val VIDEO_BITRATE = 4_000_000
         private const val AUDIO_BITRATE = 96_000
-        private const val FRAME_RATE = 24
+        private const val FRAME_RATE = 30
         private const val COLOR_FORMAT = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
     }
 }

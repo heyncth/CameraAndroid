@@ -4,9 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.util.Range
 import android.util.Size
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
@@ -40,6 +46,8 @@ import com.mijick.camera.core.MCameraMedia
 import com.mijick.camera.core.ZoomPresets
 import com.mijick.camera.core.canRetainRecording
 import com.mijick.camera.core.next
+import com.mijick.camera.enhance.EnhanceMode
+import com.mijick.camera.enhance.ShotMeta
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +61,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
@@ -90,7 +99,22 @@ class CameraManager internal constructor() : ViewModel() {
     /** Lens currently bound; `null` until the first bind or after a position change. */
     private var boundLensId: String? = null
 
+    /** Latest completed CaptureResult (ISO/exposure); snapshotted per shutter in [shotMeta]. */
+    private val lastShotResult = AtomicReference<CaptureResult?>(null)
+
     internal val controls = Camera2Controls()
+
+    /** Newest session CaptureResult; [shotMeta] snapshots it at shutter time. */
+    private val shotResultCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            lastShotResult.set(result)
+        }
+    }
+
     internal val executor: ExecutorService = Executors.newSingleThreadExecutor()
     internal val gallery: GalleryManager = GalleryManager(
         scope = viewModelScope,
@@ -218,6 +242,11 @@ class CameraManager internal constructor() : ViewModel() {
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                 .setResolutionSelector(ResolutionSelectors.imageResolutionSelector(state.resolution))
                 .setTargetRotation(previewView?.display?.rotation ?: 0)
+                .apply {
+                    // Feeds lastShotResult so takePicture() can snapshot ISO/exposure at shutter.
+                    Camera2Interop.Extender<ImageCapture>(this)
+                        .setSessionCaptureCallback(shotResultCallback)
+                }
                 .build()
                 .also { it.flashMode = flashModeFor(state.flashMode) }
 
@@ -228,6 +257,14 @@ class CameraManager internal constructor() : ViewModel() {
                     .setResolutionSelector(ResolutionSelectors.analysisResolutionSelector())
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setTargetRotation(previewView?.display?.rotation ?: 0)
+                    .apply {
+                        // Motion VFR: AE may pick any fps in [14, 30] for the whole session.
+                        Camera2Interop.Extender<ImageAnalysis>(this)
+                            .setCaptureRequestOption(
+                                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                                Range(MOTION_FPS_MIN, MOTION_FPS_MAX),
+                            )
+                    }
                     .build()
             } else {
                 imageAnalysis = null
@@ -363,6 +400,27 @@ class CameraManager internal constructor() : ViewModel() {
         if (enabled && state.outputType != CameraOutputType.PHOTO) return
         update { copy(isMotionEnabled = enabled) }
         rebind()
+    }
+
+    /** Auto-enhance profile (docs/auto_enhance.md); NATURAL is the always-on baseline. */
+    fun setEnhanceMode(enhanceMode: EnhanceMode) {
+        if (_attributes.value.enhanceMode == enhanceMode) return
+        update { copy(enhanceMode = enhanceMode) }
+    }
+
+    /**
+     * ISO/exposure/lens snapshot for the shutter moment: the last completed CaptureResult plus
+     * the zoom factor as it stands when [takePicture] is invoked, never a later preview frame.
+     * A missing result (first shot after bind) falls back to the mid ISO band.
+     */
+    internal fun shotMeta(): ShotMeta {
+        val result = lastShotResult.get()
+        val iso = result?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+        return ShotMeta(
+            iso = if (iso > 0) iso else ShotMeta.FALLBACK_ISO,
+            exposureNs = result?.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+            lens = ShotMeta.classifyLens(_attributes.value.zoomFactor),
+        )
     }
 
     /** Flips the lens; during a recording the persistent clip is retained instead of being split. */
@@ -723,6 +781,10 @@ class CameraManager internal constructor() : ViewModel() {
         const val MIN_FRAME_RATE = 5
         const val MAX_FRAME_RATE = 240
         const val RECORDING_FINALIZE_DELAY_MS = 300L
+
+        /** Motion VFR AE range: up to 30 fps in good light, down to 14 fps in low light. */
+        private const val MOTION_FPS_MIN = 14
+        private const val MOTION_FPS_MAX = 30
 
         /** 1080p in pixels: the floor a lens must reach to be a usable zoom preset. */
         private const val MIN_LENS_PIXELS = 1920L * 1080L

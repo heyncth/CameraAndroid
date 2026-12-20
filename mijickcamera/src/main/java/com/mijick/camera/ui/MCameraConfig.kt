@@ -15,6 +15,7 @@ import com.mijick.camera.core.CameraResolution
 import com.mijick.camera.core.GalleryMediaSource
 import com.mijick.camera.core.MCameraError
 import com.mijick.camera.core.MCameraMedia
+import com.mijick.camera.enhance.EnhanceMode
 import com.mijick.camera.manager.CameraManager
 import com.mijick.camera.manager.GalleryManager
 import com.mijick.camera.ui.screens.DefaultCameraScreen
@@ -77,6 +78,9 @@ data class MCameraConfig(
     /** Starts with the Motion Snapshot sidecar capture on (Photo mode only). */
     val motionSnapshotEnabled: Boolean = false,
 
+    /** Key-photo auto-enhance profile (docs/auto_enhance.md); NATURAL is the baseline. */
+    val enhanceMode: EnhanceMode = EnhanceMode.NATURAL,
+
     // iOS `lockCameraInPortraitOrientation`
     val lockInPortrait: Boolean = false,
 
@@ -101,6 +105,7 @@ data class MCameraConfig(
         mirrorOutput = mirrorOutput,
         isGridVisible = gridVisible,
         isMotionEnabled = motionSnapshotEnabled,
+        enhanceMode = enhanceMode,
         orientationLocked = lockInPortrait,
     )
 }

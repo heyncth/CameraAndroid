@@ -30,6 +30,7 @@ import com.mijick.camera.core.CameraOutputType
 import com.mijick.camera.core.CameraPosition
 import com.mijick.camera.core.DeviceOrientation
 import com.mijick.camera.core.RecordingTime
+import com.mijick.camera.enhance.EnhanceMode
 import com.mijick.camera.theme.LocalMijickColors
 
 /**
@@ -55,6 +56,8 @@ internal data class CameraChromeModel(
     val canMirror: Boolean = false,
     /** Motion Snapshot sidecar capture on/off (Photo mode only). */
     val isMotionEnabled: Boolean = false,
+    /** VIVID auto-enhance on/off; NATURAL is always on underneath (docs/auto_enhance.md). */
+    val isVivid: Boolean = false,
     val zoomPresets: List<Float> = emptyList(),
     val zoomFactor: Float = 1f,
 )
@@ -74,6 +77,7 @@ internal fun CameraManagerAttributes.toChromeModel(): CameraChromeModel = Camera
     isMirrored = mirrorOutput,
     canMirror = cameraPosition == CameraPosition.FRONT,
     isMotionEnabled = isMotionEnabled,
+    isVivid = enhanceMode == EnhanceMode.VIVID,
     zoomPresets = zoomPresets,
     zoomFactor = zoomFactor,
 )
@@ -90,6 +94,7 @@ internal data class CameraBarVisibility(
     val grid: Boolean = true,
     val mirror: Boolean = true,
     val motion: Boolean = true,
+    val enhance: Boolean = true,
 )
 
 /** Modes offered by the row, in display order. */
@@ -114,6 +119,7 @@ internal fun CameraTopBar(
     onMirror: () -> Unit,
     onFlash: () -> Unit,
     onMotion: () -> Unit = {},
+    onEnhance: () -> Unit = {},
     modifier: Modifier = Modifier,
     leading: (@Composable () -> Unit)? = null,
 ) {
@@ -223,6 +229,28 @@ internal fun CameraTopBar(
                         backgroundColor = colors.backgroundSecondary,
                         rotationDegrees = iconAngle,
                         onClick = onMotion,
+                    )
+                }
+                if (
+                    visibility.enhance &&
+                    model.outputType == CameraOutputType.PHOTO &&
+                    model.isSessionRunning
+                ) {
+                    MijickTopButton(
+                        icon = painterResource(R.drawable.mijick_icon_vivid),
+                        contentDescription = stringResource(R.string.mijick_camera_vivid),
+                        stateDescription = stringResource(
+                            if (model.isVivid) R.string.mijick_camera_vivid_on
+                            else R.string.mijick_camera_vivid_off
+                        ),
+                        iconTint = if (model.isVivid) {
+                            colors.backgroundYellow
+                        } else {
+                            colors.backgroundInverted
+                        },
+                        backgroundColor = colors.backgroundSecondary,
+                        rotationDegrees = iconAngle,
+                        onClick = onEnhance,
                     )
                 }
                 if (
