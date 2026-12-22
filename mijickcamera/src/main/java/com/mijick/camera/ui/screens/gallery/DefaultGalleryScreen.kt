@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -87,6 +88,7 @@ import com.mijick.camera.core.RecordingTime
 import com.mijick.camera.manager.GalleryManager
 import com.mijick.camera.manager.GalleryThumbnailLoader
 import com.mijick.camera.theme.LocalMijickColors
+import com.mijick.camera.theme.MijickSpace
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -110,6 +112,8 @@ fun DefaultGalleryScreen(
     var confirmDelete by remember { mutableStateOf(false) }
     // Items the last share could not resolve to a shareable URI (e.g. no FileProvider match).
     var shareFailed by remember { mutableIntStateOf(0) }
+    // Held above the viewer early-return so opening a photo does not reset the scroll position.
+    val gridState = rememberLazyGridState()
 
     val permissions = remember(manager) { manager.requiredReadPermissions() }
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -162,7 +166,10 @@ fun DefaultGalleryScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.backgroundPrimary)
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            // The grid, the empty states and the selection bar all stop above the system nav bar;
+            // the viewer above already returned before this Column exists.
+            .navigationBarsPadding(),
     ) {
         GalleryTopBar(
             selectMode = selectMode,
@@ -206,7 +213,7 @@ fun DefaultGalleryScreen(
                         selection = state.selection,
                         selectMode = selectMode,
                         loader = loader,
-                        bottomPadding = if (selectMode) 76.dp else 1.dp,
+                        gridState = gridState,
                         onColumnsChange = { manager.setColumnCount(it) },
                         onOpen = { viewerIndex = it },
                         onToggleSelect = { media -> manager.toggleSelection(media.id) },
@@ -352,7 +359,7 @@ private fun GalleryGrid(
     selection: Set<String>,
     selectMode: Boolean,
     loader: GalleryThumbnailLoader?,
-    bottomPadding: androidx.compose.ui.unit.Dp,
+    gridState: LazyGridState,
     onColumnsChange: (Int) -> Unit,
     onOpen: (Int) -> Unit,
     onToggleSelect: (GalleryMedia) -> Unit,
@@ -380,9 +387,15 @@ private fun GalleryGrid(
     }
 
     LazyVerticalGrid(
-        state = rememberLazyGridState(),
+        state = gridState,
         columns = GridCells.Fixed(columns),
-        contentPadding = PaddingValues(start = 1.dp, end = 1.dp, top = 1.dp, bottom = bottomPadding),
+        // 4 dp of air above the nav bar, which the screen column already insets by.
+        contentPadding = PaddingValues(
+            start = 1.dp,
+            end = 1.dp,
+            top = 1.dp,
+            bottom = MijickSpace.xs,
+        ),
         verticalArrangement = Arrangement.spacedBy(1.dp),
         horizontalArrangement = Arrangement.spacedBy(1.dp),
         modifier = Modifier
@@ -563,7 +576,7 @@ private fun SelectionBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.backgroundPrimary80)
-            .navigationBarsPadding()
+            // No navigationBarsPadding: the screen column already insets by it.
             .height(64.dp),
     ) {
         TextButton(

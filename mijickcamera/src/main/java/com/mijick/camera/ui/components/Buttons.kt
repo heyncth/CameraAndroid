@@ -45,16 +45,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mijick.camera.R
 import com.mijick.camera.theme.LocalMijickColors
+import com.mijick.camera.theme.MijickIcon
+import com.mijick.camera.theme.MijickMotion
 
 /** Port of `DefaultCameraScreen+ButtonScaleStyle.swift`: press scale 0.96. */
 @Composable
 internal fun rememberPressScale(interactionSource: MutableInteractionSource): Float {
     val pressed by interactionSource.collectIsPressedAsState()
-    return if (pressed) 0.96f else 1f
+    return if (pressed) MijickMotion.pressScale else 1f
 }
 
 /**
- * Port of `DefaultCameraScreen+TopButton.swift` (32 dp circle, 16 dp icon).
+ * Port of `DefaultCameraScreen+TopButton.swift` (32 dp circle, 16 dp icon) with a 48 dp touch
+ * target: the visual stays small, the hit box meets the platform minimum.
  * [stateDescription] carries the current value of a toggle (e.g. "Flash on") so the label itself
  * stays the stable control name.
  */
@@ -74,7 +77,7 @@ internal fun MijickTopButton(
         onClick = onClick,
         interactionSource = interaction,
         modifier = Modifier
-            .size(32.dp)
+            .size(MijickIcon.topHit)
             .semantics {
                 this.contentDescription = contentDescription
                 stateDescription?.let { this.stateDescription = it }
@@ -82,7 +85,7 @@ internal fun MijickTopButton(
     ) {
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(MijickIcon.top)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -96,7 +99,7 @@ internal fun MijickTopButton(
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(iconTint),
                 modifier = Modifier
-                    .size(16.dp)
+                    .size(MijickIcon.topGlyph)
                     .graphicsLayer { rotationZ = rotationDegrees },
             )
         }
@@ -120,7 +123,7 @@ internal fun MijickBottomButton(
         onClick = onClick,
         interactionSource = interaction,
         modifier = Modifier
-            .size(52.dp)
+            .size(MijickIcon.bottom)
             .semantics {
                 this.contentDescription = contentDescription
                 stateDescription?.let { this.stateDescription = it }
@@ -128,7 +131,7 @@ internal fun MijickBottomButton(
     ) {
         Box(
             modifier = Modifier
-                .size(52.dp)
+                .size(MijickIcon.bottom)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -142,7 +145,7 @@ internal fun MijickBottomButton(
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(iconTint),
                 modifier = Modifier
-                    .size(26.dp)
+                    .size(MijickIcon.bottomGlyph)
                     .graphicsLayer { rotationZ = rotationDegrees },
             )
         }

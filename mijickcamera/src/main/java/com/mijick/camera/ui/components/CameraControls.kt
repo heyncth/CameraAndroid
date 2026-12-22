@@ -42,6 +42,8 @@ import com.mijick.camera.R
 import com.mijick.camera.core.CameraOutputType
 import com.mijick.camera.core.ZoomPresets
 import com.mijick.camera.theme.LocalMijickColors
+import com.mijick.camera.theme.MijickIcon
+import com.mijick.camera.theme.MijickMotion
 
 /**
  * Centred mode row. Three fixed-width items already fit the bar, so the row never scrolls or
@@ -68,13 +70,15 @@ internal fun MijickModeSelector(
             modifier = Modifier
                 .then(if (scrollable) Modifier.horizontalScroll(scrollState) else Modifier)
                 .fillMaxWidth()
-                .height(36.dp),
+                // 44 dp tall (the text stays centred, so the visual row is unchanged): clears the
+                // 44 dp minimum touch target the 36 dp row missed.
+                .height(MijickIcon.rowHit),
         ) {
             modes.forEach { mode ->
                 val active = mode == selected
                 val tint by animateColorAsState(
                     targetValue = if (active) colors.backgroundInverted else colors.textTertiary,
-                    animationSpec = tween(180),
+                    animationSpec = tween(MijickMotion.stateTweenMs),
                     label = "modeTint",
                 )
                 val label = stringResource(
@@ -96,7 +100,7 @@ internal fun MijickModeSelector(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .width(itemWidth)
-                        .height(36.dp)
+                        .height(MijickIcon.rowHit)
                         .clip(RoundedCornerShape(50))
                         .semantics { contentDescription = action }
                         .combinedClickable(
@@ -154,7 +158,8 @@ internal fun MijickZoomControl(
                 modifier = Modifier
                     .width(220.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(colors.backgroundPrimary50)
+                    // 65 % black: at 50 % the label washes out over a bright viewfinder.
+                    .background(colors.backgroundPrimary65)
                     .padding(horizontal = 12.dp),
             ) {
                 Text(
@@ -179,23 +184,23 @@ internal fun MijickZoomControl(
         }
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
-                .background(colors.backgroundPrimary50)
-                .padding(horizontal = 6.dp, vertical = 5.dp),
+                // 65 % black: at 50 % the label washes out over a bright viewfinder.
+                .background(colors.backgroundPrimary65)
+                // No vertical padding: the 44 dp nodes make the capsule 44 dp tall, exactly the
+                // height of the reserved zoom slot.
+                .padding(horizontal = 6.dp),
         ) {
             presets.forEach { preset ->
                 val active = nearest == preset
+                // Fixed 44 dp touch target with no row spacing: neighbouring targets tile, so the
+                // capsule width never changes with which preset is selected.
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(if (active) 34.dp else 30.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (active) colors.backgroundInverted else colors.backgroundSecondary
-                        )
+                        .size(MijickIcon.rowHit)
                         .combinedClickable(
                             enabled = enabled,
                             interactionSource = remember { MutableInteractionSource() },
@@ -210,12 +215,24 @@ internal fun MijickZoomControl(
                             },
                         ),
                 ) {
-                    Text(
-                        text = ZoomPresets.label(preset),
-                        color = if (active) colors.backgroundPrimary else colors.backgroundInverted,
-                        fontSize = if (active) 12.sp else 11.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(if (active) 34.dp else 30.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (active) colors.backgroundInverted
+                                else colors.backgroundSecondary
+                            ),
+                    ) {
+                        Text(
+                            text = ZoomPresets.label(preset),
+                            color = if (active) colors.backgroundPrimary
+                            else colors.backgroundInverted,
+                            fontSize = if (active) 12.sp else 11.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
                 }
             }
         }

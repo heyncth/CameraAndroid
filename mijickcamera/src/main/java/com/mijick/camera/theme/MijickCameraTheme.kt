@@ -15,7 +15,8 @@ val LocalMijickColors = staticCompositionLocalOf { MijickExtendedColors() }
 @Composable
 fun MijickCameraTheme(content: @Composable () -> Unit) {
     val colorScheme = darkColorScheme(
-        primary = MijickColors.TextBrand,
+        // Inverted (near-white): Material's default indigo tint leaks into every filled button.
+        primary = MijickColors.BackgroundInverted,
         onPrimary = MijickColors.BackgroundPrimary,
         secondary = MijickColors.BackgroundYellow,
         onSecondary = MijickColors.BackgroundPrimary,

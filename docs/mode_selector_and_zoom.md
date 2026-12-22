@@ -83,7 +83,13 @@ and is displayed as `0.5x`. A lens is kept only when its JPEG stream sizes inclu
 - Highlight: preset nearest to the live factor is highlighted, so pinch keeps the row coherent.
 - Mode row: three fixed-width 64dp items in a centred `Row`; no `LazyRow` and no auto-scroll, so
   switching Photo / Video / Dual never slides the bar. Only above font scale 1.3 does the row
-  become horizontally scrollable.
+  become horizontally scrollable. Each item is 44dp tall (the label stays centred, so the visual
+  row is unchanged) to clear the 44dp minimum touch target.
+- Zoom capsule: every preset node is a fixed 44dp touch target with the 34dp (active) / 30dp
+  (inactive) circle centred inside and no spacing between nodes, so the capsule width never
+  changes with the selection. The capsule is `backgroundPrimary65` (65% black), not 50%: at 50%
+  the label washes out over a bright viewfinder. The mode row and the zoom slot keep their heights
+  while hidden (recording / Dual), so the stack never jumps.
 
 ## 5. Constraints & Considerations
 

@@ -75,7 +75,7 @@ default source for the sample.
 |---|---|---|
 | FR-001 | A gallery button is shown in the bottom-left control slot when a gallery source is configured. | `[MUST]` |
 | FR-002 | The gallery button shows the most recent item's thumbnail, or a neutral gallery glyph when empty. | `[SHOULD]` |
-| FR-003 | The torch button moves to the top-right control row and keeps its current gating (`lightButtonAllowed && hasLight && !isRecording`). | `[MUST]` |
+| FR-003 | The torch button lives in the top-right control row, is shown only in Video mode (`outputType == VIDEO`, replacing the flash button there), and stays visible while recording. Gating: `lightButtonAllowed && hasLight && isSessionRunning`. | `[MUST]` |
 | FR-004 | The gallery button is hidden while recording. | `[MUST]` |
 | FR-005 | Opening the gallery releases the CameraX use cases (no live camera behind the grid). | `[MUST]` |
 | FR-006 | Closing the gallery re-binds the camera and restores the previous mode / lens / torch state. | `[MUST]` |
@@ -315,9 +315,10 @@ fun GalleryManager.close() {
 ### 4.1 Camera screen integration
 
 - Remove the torch (`MijickBottomButton`, `mijick_icon_light`) from `BottomBar`'s start slot.
-- Add the torch to the `TopBar` control row **before** grid/flip/flash, wrapped in the same
-  `lightButtonAllowed && manager.hasLight && state.isSessionRunning && !state.isRecording`
-  condition and the same yellow-on state.
+- Add the torch to the `TopBar` control row **before** grid/flip/flash, gated by
+  `lightButtonAllowed && manager.hasLight && state.isSessionRunning && state.outputType == VIDEO`
+  with the same yellow-on state. Video is the only mode that shows it, and it stays on screen while
+  recording (the top bar keeps its trailing row during a clip; only the leading settings row hides).
 - Put `GalleryButton` in the freed bottom-left slot:
   - 48 dp circular button on `colors.backgroundSecondary`;
   - cover image clipped to a rounded square, `contentScale = ContentScale.Crop`;
@@ -333,11 +334,11 @@ fun GalleryManager.close() {
 
 | Property | Behavior |
 |---|---|
-| Container | `LazyVerticalGrid(GridCells.Fixed(columns))`, `contentPadding = 1.dp`, spacing `1.dp` |
+| Container | `LazyVerticalGrid(GridCells.Fixed(columns))`, spacing `1.dp`, content padding 1 dp on start/end/top and 4 dp at the bottom; the screen column carries `statusBarsPadding()` + `navigationBarsPadding()`, so the last row clears the system nav bar |
 | Aspect | multi-column: `aspectRatio(1f)` + `ContentScale.Crop`; single column: natural ratio clamped to `0.5f..1.5f`, fallback `3f/4f` |
 | Headers | Full-span item per month: label left-aligned, 17 sp semibold, 16 dp horizontal padding, 12 dp top |
 | Section pinning | `[OPTIONAL]` sticky header per month |
-| Scroll restore | `rememberLazyGridState()` keyed by current columns; preserve index across viewer navigation |
+| Scroll restore | `rememberLazyGridState()` held in `DefaultGalleryScreen` above the viewer early-return; the position survives the viewer round-trip and a density change |
 | Pinch | Horizontal-dominant pinch on the grid; `scale` accumulated from `detectTransformGestures`; snapped via §3.5; vertical drags still scroll |
 | Density memory | `rememberSaveable` within the gallery session; `[PENDING]` whether to persist app-wide |
 | Tile badge | Video: bottom-left duration `m:ss`, black 50 % pill, 11 sp |

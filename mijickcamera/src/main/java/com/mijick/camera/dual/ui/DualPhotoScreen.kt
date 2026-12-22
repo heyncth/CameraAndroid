@@ -553,8 +553,9 @@ private fun DualCaptureModePill(
     )
     Row(
         verticalAlignment = Alignment.CenterVertically,
+        // 34 dp pill around 28 dp cells: the cells were 22 dp, under any touch-target minimum.
         modifier = Modifier
-            .height(28.dp)
+            .height(34.dp)
             .clip(RoundedCornerShape(50))
             .background(colors.backgroundSecondary)
             .semantics {
@@ -586,7 +587,7 @@ private fun ModeCell(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .height(22.dp)
+            .height(28.dp)
             .clip(RoundedCornerShape(50))
             .background(if (active) colors.backgroundInverted else Color.Transparent)
             .clickable(onClick = onClick)

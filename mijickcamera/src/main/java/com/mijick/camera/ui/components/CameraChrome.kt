@@ -4,11 +4,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -16,6 +22,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -23,7 +30,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.mijick.camera.R
 import com.mijick.camera.core.CameraFlashMode
 import com.mijick.camera.core.CameraLightMode
@@ -33,6 +39,9 @@ import com.mijick.camera.core.CameraPosition
 import com.mijick.camera.core.DeviceOrientation
 import com.mijick.camera.core.RecordingTime
 import com.mijick.camera.theme.LocalMijickColors
+import com.mijick.camera.theme.MijickIcon
+import com.mijick.camera.theme.MijickSpace
+import com.mijick.camera.theme.MijickType
 
 /**
  * Everything the camera bars read, independent of who owns the session.
@@ -105,6 +114,18 @@ internal val CameraModes: List<CameraOutputType> = listOf(
     CameraOutputType.DUAL,
 )
 
+/** Height of the shutter row; the zoom/mode stack is anchored this far above the screen edge. */
+private val BottomRowHeight = 72.dp
+
+/** Gap between the mode row and the shutter row (was the `offset(y = -104)` magic number). */
+private val ModeToShutterGap = 32.dp
+
+/** Gap between the zoom capsule and the mode row. */
+private val ZoomModeGap = 6.dp
+
+/** Diameter of the recording dot next to the timer. */
+private val RecordingDot = 8.dp
+
 /**
  * Port of `DefaultCameraScreen+TopBar.swift`: recording time centred, controls trailing.
  * [leading] hosts mode-specific controls (the dual AUTO/MANUAL pill) without the top bar knowing
@@ -124,27 +145,28 @@ internal fun CameraTopBar(
     leading: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalMijickColors.current
-    val statusBarPadding = if (
-        model.deviceOrientation == DeviceOrientation.PORTRAIT ||
-        model.deviceOrientation == DeviceOrientation.PORTRAIT_UPSIDE_DOWN
-    ) 40.dp else 20.dp
+    // The gutter is measured to the visual circle: the 48 dp hit box bleeds 8 dp past the 32 dp one.
+    val edge = MijickSpace.chromeEdgeTop - (MijickIcon.topHit - MijickIcon.top) / 2
 
     Box(
         modifier = modifier
             .background(colors.backgroundPrimary80)
-            .padding(top = statusBarPadding, bottom = 8.dp, start = 12.dp, end = 20.dp),
+            .statusBarsPadding()
+            .padding(bottom = MijickSpace.sm, start = edge, end = edge)
+            // Fixed content height: starting or stopping a recording must not resize the bar.
+            .height(MijickSpace.topBarContent),
     ) {
         if (model.isRecording) {
             RecordingTimer(
                 seconds = recordingSeconds,
                 modifier = Modifier.align(Alignment.Center),
             )
-        }
-
-        if (!model.isRecording) {
+        } else {
             // Settings sits at the far left; the mode-specific leading content (Dual pill) follows it.
+            // Row spacing is only the 4 dp that lands the settings-to-pill gap on 12 dp: the 48 dp
+            // hit boxes already leave 16 dp between two adjacent 32 dp circles.
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(MijickSpace.xs),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.align(Alignment.CenterStart),
             ) {
@@ -158,97 +180,124 @@ internal fun CameraTopBar(
                 )
                 leading?.invoke()
             }
+        }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.align(Alignment.CenterEnd),
+        // Stays on screen while recording: the torch is exactly what a clip needs.
+        Row(
+            modifier = Modifier.align(Alignment.CenterEnd),
+        ) {
+            if (
+                visibility.light &&
+                model.hasLight &&
+                model.isSessionRunning &&
+                model.outputType == CameraOutputType.VIDEO
             ) {
-                if (visibility.light && model.hasLight && model.isSessionRunning) {
-                    MijickTopButton(
-                        icon = painterResource(R.drawable.mijick_icon_light),
-                        contentDescription = stringResource(R.string.mijick_camera_light),
-                        iconTint = if (model.lightMode == CameraLightMode.ON) {
-                            colors.backgroundYellow
-                        } else {
-                            colors.backgroundInverted
-                        },
-                        backgroundColor = colors.backgroundSecondary,
-                        rotationDegrees = iconAngle,
-                        onClick = onLight,
-                    )
-                }
-                if (
-                    visibility.motion &&
-                    model.outputType == CameraOutputType.PHOTO &&
-                    model.isSessionRunning
-                ) {
-                    MijickTopButton(
-                        icon = painterResource(
-                            if (model.isMotionEnabled) R.drawable.mijick_icon_motion_on
-                            else R.drawable.mijick_icon_motion_off
-                        ),
-                        contentDescription = stringResource(R.string.mijick_camera_motion),
-                        stateDescription = stringResource(
-                            if (model.isMotionEnabled) R.string.mijick_camera_motion_on
-                            else R.string.mijick_camera_motion_off
-                        ),
-                        iconTint = if (model.isMotionEnabled) {
-                            colors.backgroundYellow
-                        } else {
-                            colors.backgroundInverted
-                        },
-                        backgroundColor = colors.backgroundSecondary,
-                        rotationDegrees = iconAngle,
-                        onClick = onMotion,
-                    )
-                }
-                if (
-                    visibility.flash &&
-                    model.outputType != CameraOutputType.VIDEO &&
-                    model.isFlashAvailable
-                ) {
-                    MijickTopButton(
-                        icon = painterResource(
-                            when (model.flashMode) {
-                                CameraFlashMode.OFF -> R.drawable.mijick_icon_flash_off
-                                CameraFlashMode.ON -> R.drawable.mijick_icon_flash_on
-                                CameraFlashMode.AUTO -> R.drawable.mijick_icon_flash_auto
-                            }
-                        ),
-                        contentDescription = stringResource(R.string.mijick_camera_flash),
-                        stateDescription = stringResource(
-                            when (model.flashMode) {
-                                CameraFlashMode.OFF -> R.string.mijick_camera_flash_off
-                                CameraFlashMode.ON -> R.string.mijick_camera_flash_on
-                                CameraFlashMode.AUTO -> R.string.mijick_camera_flash_auto
-                            }
-                        ),
-                        iconTint = colors.backgroundInverted,
-                        backgroundColor = colors.backgroundSecondary,
-                        rotationDegrees = iconAngle,
-                        onClick = onFlash,
-                    )
-                }
+                MijickTopButton(
+                    icon = painterResource(R.drawable.mijick_icon_light),
+                    contentDescription = stringResource(R.string.mijick_camera_light),
+                    iconTint = if (model.lightMode == CameraLightMode.ON) {
+                        colors.backgroundYellow
+                    } else {
+                        colors.backgroundInverted
+                    },
+                    backgroundColor = colors.backgroundSecondary,
+                    rotationDegrees = iconAngle,
+                    onClick = onLight,
+                )
+            }
+            if (
+                visibility.flash &&
+                model.outputType != CameraOutputType.VIDEO &&
+                model.isFlashAvailable
+            ) {
+                MijickTopButton(
+                    icon = painterResource(
+                        when (model.flashMode) {
+                            CameraFlashMode.OFF -> R.drawable.mijick_icon_flash_off
+                            CameraFlashMode.ON -> R.drawable.mijick_icon_flash_on
+                            CameraFlashMode.AUTO -> R.drawable.mijick_icon_flash_auto
+                        }
+                    ),
+                    contentDescription = stringResource(R.string.mijick_camera_flash),
+                    stateDescription = stringResource(
+                        when (model.flashMode) {
+                            CameraFlashMode.OFF -> R.string.mijick_camera_flash_off
+                            CameraFlashMode.ON -> R.string.mijick_camera_flash_on
+                            CameraFlashMode.AUTO -> R.string.mijick_camera_flash_auto
+                        }
+                    ),
+                    iconTint = if (model.flashMode == CameraFlashMode.ON) {
+                        colors.backgroundYellow
+                    } else {
+                        colors.backgroundInverted
+                    },
+                    backgroundColor = colors.backgroundSecondary,
+                    rotationDegrees = iconAngle,
+                    onClick = onFlash,
+                )
+            }
+            if (
+                visibility.motion &&
+                model.outputType == CameraOutputType.PHOTO &&
+                model.isSessionRunning
+            ) {
+                MijickTopButton(
+                    icon = painterResource(
+                        if (model.isMotionEnabled) R.drawable.mijick_icon_motion_on
+                        else R.drawable.mijick_icon_motion_off
+                    ),
+                    contentDescription = stringResource(R.string.mijick_camera_motion),
+                    stateDescription = stringResource(
+                        if (model.isMotionEnabled) R.string.mijick_camera_motion_on
+                        else R.string.mijick_camera_motion_off
+                    ),
+                    iconTint = if (model.isMotionEnabled) {
+                        colors.backgroundYellow
+                    } else {
+                        colors.backgroundInverted
+                    },
+                    backgroundColor = colors.backgroundSecondary,
+                    rotationDegrees = iconAngle,
+                    onClick = onMotion,
+                )
             }
         }
     }
 }
 
-/** Leaf timer: reads only the recording seconds so one tick never recomposes the top bar. */
+/**
+ * Leaf timer: reads only the recording seconds so one tick never recomposes the top bar.
+ * The red dot marks the clip as live; tabular digits keep its width from jittering per tick.
+ */
 @Composable
 private fun RecordingTimer(
     seconds: State<Int>,
     modifier: Modifier = Modifier,
 ) {
+    val colors = LocalMijickColors.current
     val time = RecordingTime.format(seconds.value)
     val timeLabel = stringResource(R.string.mijick_camera_recording_time, time)
-    Text(
-        text = time,
-        color = MaterialTheme.colorScheme.onBackground,
-        fontSize = 20.sp,
-        fontWeight = FontWeight.Medium,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.semantics { contentDescription = timeLabel },
-    )
+    ) {
+        Box(
+            modifier = Modifier
+                .size(RecordingDot)
+                .clip(CircleShape)
+                .background(colors.backgroundRed),
+        )
+        Spacer(modifier = Modifier.width(MijickSpace.sm))
+        Text(
+            text = time,
+            style = LocalTextStyle.current.copy(
+                color = colors.backgroundInverted,
+                fontSize = MijickType.title,
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
+        )
+    }
 }
 
 /**
@@ -271,24 +320,31 @@ internal fun CameraBottomBar(
 ) {
     val colors = LocalMijickColors.current
     Box(
-        modifier = modifier.padding(bottom = 44.dp, start = 32.dp, end = 32.dp),
+        modifier = modifier
+            .navigationBarsPadding()
+            .padding(
+                bottom = MijickSpace.xl,
+                start = MijickSpace.chromeEdgeBottom,
+                end = MijickSpace.chromeEdgeBottom,
+            ),
     ) {
         // Zoom presets sit above the mode row, both above the shutter like the platform camera.
-        // The zoom row keeps its 44dp slot even when nothing renders there (Dual has no zoom):
-        // without the reserved height the mode row jumps up whenever the zoom row disappears.
+        // Both rows keep their height even when nothing renders there (Dual has no zoom, recording
+        // hides the modes): without the reserved heights the stack jumps whenever a row appears.
+        // Anchored from the bottom, so the shutter row sits at a fixed distance below the stack.
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(ZoomModeGap),
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .offset(y = (-104).dp)
+                .align(Alignment.BottomCenter)
+                .padding(bottom = BottomRowHeight + ModeToShutterGap)
                 .fillMaxWidth(),
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp),
+                    .height(MijickIcon.rowHit),
             ) {
                 if (
                     visibility.zoom &&
@@ -304,12 +360,17 @@ internal fun CameraBottomBar(
                     )
                 }
             }
-            if (visibility.modes && model.isSessionRunning && !model.isRecording) {
-                MijickModeSelector(
-                    modes = CameraModes,
-                    selected = model.outputType,
-                    onSelect = onSelectMode,
-                )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.height(MijickIcon.rowHit),
+            ) {
+                if (visibility.modes && model.isSessionRunning && !model.isRecording) {
+                    MijickModeSelector(
+                        modes = CameraModes,
+                        selected = model.outputType,
+                        onSelect = onSelectMode,
+                    )
+                }
             }
         }
 
@@ -317,7 +378,7 @@ internal fun CameraBottomBar(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(72.dp),
+                .height(BottomRowHeight),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
