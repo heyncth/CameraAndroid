@@ -552,8 +552,8 @@ class DualPhotoManager : ViewModel() {
 
     /**
      * Composes the combined image, recycles both inputs and hands the result to the collector.
-     * [mainHoldsFront] says which panel got the front frame, so only that slot is mirrored
-     * (`mirrorSelfie`), matching the single-camera front path.
+     * [mainHoldsFront] says which panel got the front frame, so only that slot is mirrored by
+     * default (toggle off = natural mirror preview), matching the single-camera front path.
      */
     private suspend fun composeAndDeliver(
         main: Bitmap?,
@@ -567,8 +567,8 @@ class DualPhotoManager : ViewModel() {
             publishReady(captureFailed = true)
             return
         }
-        val mirrorMain = mainHoldsFront && mirrorSelfie
-        val mirrorPip = !mainHoldsFront && mirrorSelfie
+        val mirrorMain = mainHoldsFront && !mirrorSelfie
+        val mirrorPip = !mainHoldsFront && !mirrorSelfie
         val combined = withContext(Dispatchers.Default) {
             val mainBitmap = if (mirrorMain) BitmapTransform.mirror(main) else main
             val pipBitmap = if (mirrorPip) BitmapTransform.mirror(pip) else pip

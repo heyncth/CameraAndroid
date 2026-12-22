@@ -58,6 +58,9 @@ internal class MotionSession(
     /** `capture_<millis>` of the in-flight capture; null when none. */
     private var activeBaseName: String? = null
 
+    /** BaseNames frozen off to the encode scope; the owning poll loop must not drop them. */
+    private val handedOffBaseNames = mutableSetOf<String>()
+
     private val analysisExecutor = Executors.newSingleThreadExecutor()
 
     /** Reused across frames on the single analysis thread; reset before every compress. */
@@ -119,6 +122,33 @@ internal class MotionSession(
             engine.cancel()
             activeBaseName = null
         }
+    }
+
+    /**
+     * Lifecycle teardown (rebind/gallery/mode): freezes the post-roll with the frames buffered
+     * so far and returns it with its baseName for the caller to encode after this session is
+     * gone. Null when nothing is freezable — the engine is then cancelled so a late JPEG still
+     * takes the plain-photo path (docs §5).
+     */
+    fun finishInFlight(): Pair<MotionPending, String>? {
+        synchronized(lock) {
+            val pending = engine.finishNow(engine.generation)
+            val baseName = activeBaseName
+            engine.cancel()
+            activeBaseName = null
+            if (pending == null) return null
+            val name = baseName ?: "capture_${System.currentTimeMillis()}"
+            handedOffBaseNames += name
+            return pending to name
+        }
+    }
+
+    /**
+     * True when [baseName]'s sidecar was handed to the encode scope (not aborted), so the
+     * exiting poll loop must keep it in the pending set until the encode settles.
+     */
+    fun consumeHandoff(baseName: String): Boolean = synchronized(lock) {
+        handedOffBaseNames.remove(baseName)
     }
 
     fun baseName(generation: Int): String? = synchronized(lock) {
@@ -269,10 +299,13 @@ internal class MotionSession(
 
     // ------------------------------------------------------------------ other
 
-    fun stopAll() {
-        cancelCapture()
+    /** Freezes an in-flight capture, then drops the rings. The frozen sidecar (if any) is
+     *  returned for the caller to hand to the encode scope. */
+    fun stopAll(): Pair<MotionPending, String>? {
+        val frozen = finishInFlight()
         stopAudio()
         synchronized(lock) { buffer.reset() }
+        return frozen
     }
 
     fun release() {

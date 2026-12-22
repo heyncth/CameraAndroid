@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -163,6 +164,7 @@ internal fun MijickGalleryButton(
     thumbnail: ImageBitmap?,
     contentDescription: String,
     onClick: () -> Unit,
+    pending: Boolean = false,
 ) {
     val colors = LocalMijickColors.current
     val interaction = remember { MutableInteractionSource() }
@@ -207,43 +209,62 @@ internal fun MijickGalleryButton(
         under = null
     }
     IconButton(onClick = onClick, interactionSource = interaction, modifier = Modifier.size(52.dp)) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .graphicsLayer { alpha = dim }
-                .clip(RoundedCornerShape(12.dp))
-                .background(colors.backgroundSecondary),
-            contentAlignment = Alignment.Center,
-        ) {
-            val previous = under
-            if (previous != null) {
-                Image(
-                    bitmap = previous,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+        Box(modifier = Modifier.size(44.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = dim }
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.backgroundSecondary),
+                contentAlignment = Alignment.Center,
+            ) {
+                val previous = under
+                if (previous != null) {
+                    Image(
+                        bitmap = previous,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                val current = shown
+                if (current != null) {
+                    Image(
+                        bitmap = current,
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = grow.value
+                                scaleY = grow.value
+                            },
+                    )
+                } else {
+                    Image(
+                        painter = painterResource(R.drawable.mijick_icon_gallery),
+                        contentDescription = contentDescription,
+                        colorFilter = ColorFilter.tint(colors.backgroundInverted),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
-            val current = shown
-            if (current != null) {
-                Image(
-                    bitmap = current,
-                    contentDescription = contentDescription,
-                    contentScale = ContentScale.Crop,
+            // Thin corner ring while a Motion Snapshot sidecar is still encoding.
+            if (pending) {
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = grow.value
-                            scaleY = grow.value
-                        },
-                )
-            } else {
-                Image(
-                    painter = painterResource(R.drawable.mijick_icon_gallery),
-                    contentDescription = contentDescription,
-                    colorFilter = ColorFilter.tint(colors.backgroundInverted),
-                    modifier = Modifier.size(22.dp),
-                )
+                        .align(Alignment.TopEnd)
+                        .padding(1.dp)
+                        .size(14.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(10.dp),
+                        strokeWidth = 1.5.dp,
+                        color = Color.White,
+                    )
+                }
             }
         }
     }

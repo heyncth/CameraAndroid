@@ -15,7 +15,9 @@ import com.mijick.camera.enhance.ShotMeta
 import com.mijick.camera.motion.MotionCaptureEngine
 import com.mijick.camera.motion.MotionPending
 import com.mijick.camera.motion.MotionVideoEncoder
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -31,6 +33,9 @@ internal sealed interface MotionDelivery {
 
 /** Serializes MP4 encodes so back-to-back shots cannot run two encoders at once. */
 private val motionEncodeMutex = Mutex()
+
+/** Survives ViewModel clear so a sidecar frozen during teardown still lands in cache. */
+private val motionEncodeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 /**
  * Photo capture port of `CameraManager+PhotoOutput.swift`:
@@ -142,6 +147,7 @@ private suspend fun CameraManager.enhanceKeyPhoto(bitmap: Bitmap, meta: ShotMeta
 
 /** Motion path: the still photo is handed off now; the MP4 follows when the encode finishes. */
 private fun CameraManager.deliverMotionPhoto(bitmap: Bitmap, baseName: String, shutterMs: Long) {
+    setPendingMotion(baseName, true)
     val delivered = sendMotionDelivery(MotionDelivery.Photo(bitmap, baseName))
     Log.i(
         TAG,
@@ -158,8 +164,13 @@ private fun CameraManager.watchPostRoll(generation: Int, baseName: String) {
             when (val result = motion.poll(generation, System.nanoTime())) {
                 MotionCaptureEngine.Result.Pending -> Unit
 
-                // Photo was already delivered; an abort only skips the MP4 sidecar.
-                MotionCaptureEngine.Result.Aborted -> return@launch
+                // Photo was already delivered; an abort only skips the MP4 sidecar — unless a
+                // lifecycle freeze handed the encode off, which keeps the pending entry alive
+                // until deliverMotionVideo settles it.
+                MotionCaptureEngine.Result.Aborted -> {
+                    if (!motion.consumeHandoff(baseName)) setPendingMotion(baseName, false)
+                    return@launch
+                }
 
                 is MotionCaptureEngine.Result.Ready -> {
                     deliverMotionVideo(result.pending, baseName)
@@ -170,8 +181,23 @@ private fun CameraManager.watchPostRoll(generation: Int, baseName: String) {
     }
 }
 
+/** Hands a sidecar frozen by [MotionSession.finishInFlight] to the out-of-lifetime encode scope. */
+internal fun CameraManager.handoffMotionEncode(frozen: Pair<MotionPending, String>?) {
+    val (pending, baseName) = frozen ?: return
+    motionEncodeScope.launch { deliverMotionVideo(pending, baseName) }
+}
+
+/** Marks a sidecar's basename as encoding / settled, mirroring the set into the gallery grid. */
+private fun CameraManager.setPendingMotion(baseName: String, pending: Boolean) {
+    val current = attributes.value.pendingMotionBaseNames
+    val next = if (pending) current + baseName else current - baseName
+    if (next == current) return
+    update { copy(pendingMotionBaseNames = next) }
+    gallery.setPendingMotion(next)
+}
+
 /** Encode-then-deliver the sidecar; any encoder failure simply skips it (photo is safe). */
-private suspend fun CameraManager.deliverMotionVideo(pending: MotionPending, baseName: String) {
+internal suspend fun CameraManager.deliverMotionVideo(pending: MotionPending, baseName: String) {
     val context = context ?: return
     val dir = File(context.cacheDir, "motion").apply { mkdirs() }
     val file = File(dir, "$baseName.mp4")
@@ -191,6 +217,7 @@ private suspend fun CameraManager.deliverMotionVideo(pending: MotionPending, bas
 
         MotionVideoEncoder.Result.Failed -> Log.w(TAG, "motion sidecar encode failed; photo kept")
     }
+    setPendingMotion(baseName, false)
 }
 
 private const val TAG = "PhotoCapture"

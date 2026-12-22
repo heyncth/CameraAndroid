@@ -1,5 +1,7 @@
 package com.mijick.camera.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,9 +22,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -40,6 +45,7 @@ import com.mijick.camera.core.DeviceOrientation
 import com.mijick.camera.core.RecordingTime
 import com.mijick.camera.theme.LocalMijickColors
 import com.mijick.camera.theme.MijickIcon
+import com.mijick.camera.theme.MijickMotion
 import com.mijick.camera.theme.MijickSpace
 import com.mijick.camera.theme.MijickType
 
@@ -70,6 +76,8 @@ internal data class CameraChromeModel(
     val isMotionEnabled: Boolean = false,
     /** A capture is in flight; the shutter is disabled and the spinner overlay shows. */
     val isCapturing: Boolean = false,
+    /** A Motion Snapshot sidecar is still encoding; the gallery thumb shows a spinner. */
+    val isMotionPending: Boolean = false,
     val zoomPresets: List<Float> = emptyList(),
     val zoomFactor: Float = 1f,
 )
@@ -89,6 +97,7 @@ internal fun CameraManagerAttributes.toChromeModel(): CameraChromeModel = Camera
     canMirror = cameraPosition == CameraPosition.FRONT,
     isMotionEnabled = isMotionEnabled,
     isCapturing = isCapturing,
+    isMotionPending = pendingMotionBaseNames.isNotEmpty(),
     zoomPresets = zoomPresets,
     zoomFactor = zoomFactor,
 )
@@ -319,15 +328,35 @@ internal fun CameraBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalMijickColors.current
-    Box(
-        modifier = modifier
-            .navigationBarsPadding()
-            .padding(
-                bottom = MijickSpace.xl,
-                start = MijickSpace.chromeEdgeBottom,
-                end = MijickSpace.chromeEdgeBottom,
-            ),
-    ) {
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (model.outputType == CameraOutputType.VIDEO) 1f else 0f,
+        animationSpec = tween(MijickMotion.stateTweenMs),
+        label = "bottomScrim",
+    )
+    Box(modifier = modifier) {
+        // Video's 9:16 viewfinder runs behind the controls; fade a dark gradient in so the
+        // zoom capsule, mode row and shutter stay legible over the live preview.
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Transparent,
+                            colors.backgroundPrimary.copy(alpha = 0.9f * scrimAlpha),
+                        ),
+                    ),
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .navigationBarsPadding()
+                .padding(
+                    bottom = MijickSpace.xl,
+                    start = MijickSpace.chromeEdgeBottom,
+                    end = MijickSpace.chromeEdgeBottom,
+                ),
+        ) {
         // Zoom presets sit above the mode row, both above the shutter like the platform camera.
         // Both rows keep their height even when nothing renders there (Dual has no zoom, recording
         // hides the modes): without the reserved heights the stack jumps whenever a row appears.
@@ -385,6 +414,7 @@ internal fun CameraBottomBar(
                 if (visibility.gallery && galleryAvailable && model.isSessionRunning && !model.isRecording) {
                     MijickGalleryButton(
                         thumbnail = galleryThumbnail,
+                        pending = model.isMotionPending,
                         contentDescription = stringResource(R.string.mijick_camera_gallery),
                         onClick = onGalleryClick,
                     )
@@ -419,6 +449,7 @@ internal fun CameraBottomBar(
                     )
                 }
             }
+        }
         }
     }
 }

@@ -1,5 +1,7 @@
 package com.mijick.camera.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +20,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mijick.camera.core.CameraOutputType
 import com.mijick.camera.core.DeviceOrientation
 import com.mijick.camera.core.next
 import com.mijick.camera.manager.CameraManager
 import com.mijick.camera.theme.LocalMijickColors
+import com.mijick.camera.theme.MijickMotion
 import com.mijick.camera.ui.components.CameraBarVisibility
 import com.mijick.camera.ui.components.CameraBottomBar
 import com.mijick.camera.ui.components.CameraTopBar
@@ -95,9 +99,19 @@ fun DefaultCameraScreen(
 
     val isPortrait = state.deviceOrientation == DeviceOrientation.PORTRAIT ||
         state.deviceOrientation == DeviceOrientation.PORTRAIT_UPSIDE_DOWN
-    // The sensor stream is 4:3. The viewfinder keeps that aspect instead of filling the whole
-    // 21:9 display, which used to crop ~36% of the frame width and look like 1.56x zoom.
-    val viewfinderAspect = if (isPortrait) 3f / 4f else 4f / 3f
+    // Photo/Dual keep the 4:3 sensor frame; Video uses 16:9 so the viewfinder matches the
+    // recorded MP4. TopCenter + the animated aspect makes the frame grow downward only.
+    val targetViewfinderAspect = when {
+        state.outputType == CameraOutputType.VIDEO && isPortrait -> 9f / 16f
+        state.outputType == CameraOutputType.VIDEO -> 16f / 9f
+        isPortrait -> 3f / 4f
+        else -> 4f / 3f
+    }
+    val viewfinderAspect by animateFloatAsState(
+        targetValue = targetViewfinderAspect,
+        animationSpec = tween(MijickMotion.stateTweenMs),
+        label = "viewfinderAspect",
+    )
     val chromeVisible = state.isSessionRunning || state.error != null
     var showSettings by rememberSaveable { mutableStateOf(false) }
 

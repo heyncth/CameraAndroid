@@ -74,7 +74,7 @@ internal class SequentialCaptureEngine(
         runCatching { provider.unbindAll() }
 
         val preview = Preview.Builder()
-            .setResolutionSelector(ResolutionSelectors.previewResolutionSelector())
+            .setResolutionSelector(ResolutionSelectors.previewResolutionSelector(wide = false))
             .build()
         val capture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
@@ -89,7 +89,7 @@ internal class SequentialCaptureEngine(
             .build()
         // Built here, bound only for the manual sequence's second tap.
         val frontPreview = Preview.Builder()
-            .setResolutionSelector(ResolutionSelectors.previewResolutionSelector())
+            .setResolutionSelector(ResolutionSelectors.previewResolutionSelector(wide = false))
             .build()
 
         // Read once at bind: one IPC per camera, and the value cannot change mid-session.

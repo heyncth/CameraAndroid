@@ -59,10 +59,16 @@ internal object ResolutionSelectors {
         CameraResolution.UHD_4K -> Size(3840, 2880)
     }
 
-    /** Preview is pinned to the 4:3 stream the sensor already produces. */
-    fun previewResolutionSelector(): ResolutionSelector =
+    /**
+     * Photo/Dual stay on the 4:3 stream the sensor already produces. Video requests 16:9 so the
+     * preview field of view matches the recorded MP4 instead of the HAL's 4:3 video pipeline.
+     */
+    fun previewResolutionSelector(wide: Boolean): ResolutionSelector =
         ResolutionSelector.Builder()
-            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .setAspectRatioStrategy(
+                if (wide) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+                else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY,
+            )
             .build()
 
     /** Capture size, keeping the 4:3 aspect rather than letting the device pick a square stream. */

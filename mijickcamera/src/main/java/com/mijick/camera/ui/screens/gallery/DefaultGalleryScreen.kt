@@ -84,6 +84,7 @@ import com.mijick.camera.core.GalleryError
 import com.mijick.camera.core.GalleryGroup
 import com.mijick.camera.core.GalleryMedia
 import com.mijick.camera.core.GalleryMediaKind
+import com.mijick.camera.core.GalleryMotionPairing
 import com.mijick.camera.core.RecordingTime
 import com.mijick.camera.manager.GalleryManager
 import com.mijick.camera.manager.GalleryThumbnailLoader
@@ -212,6 +213,7 @@ fun DefaultGalleryScreen(
                         columns = state.columns,
                         selection = state.selection,
                         selectMode = selectMode,
+                        pendingBaseNames = state.pendingMotionBaseNames,
                         loader = loader,
                         gridState = gridState,
                         onColumnsChange = { manager.setColumnCount(it) },
@@ -358,6 +360,7 @@ private fun GalleryGrid(
     columns: Int,
     selection: Set<String>,
     selectMode: Boolean,
+    pendingBaseNames: Set<String>,
     loader: GalleryThumbnailLoader?,
     gridState: LazyGridState,
     onColumnsChange: (Int) -> Unit,
@@ -422,6 +425,7 @@ private fun GalleryGrid(
                     loader = loader,
                     selected = media.id in selection,
                     selectMode = selectMode,
+                    pending = GalleryMotionPairing.baseName(media.displayName) in pendingBaseNames,
                     onClick = {
                         if (selectMode) onToggleSelect(media) else onOpen(groupStart + index)
                     },
@@ -454,6 +458,7 @@ private fun GalleryTile(
     loader: GalleryThumbnailLoader?,
     selected: Boolean,
     selectMode: Boolean,
+    pending: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -514,7 +519,24 @@ private fun GalleryTile(
             )
         }
 
-        if (media.kind == GalleryMediaKind.IMAGE && media.motionVideoUri != null) {
+        // Spinner takes the badge slot while the sidecar is still encoding; the motion badge
+        // takes over once the pair lands.
+        if (pending) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp)
+                    .size(14.dp)
+                    .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(10.dp),
+                    strokeWidth = 1.5.dp,
+                    color = Color.White,
+                )
+            }
+        } else if (media.kind == GalleryMediaKind.IMAGE && media.motionVideoUri != null) {
             Text(
                 text = stringResource(R.string.mijick_gallery_motion_badge),
                 color = Color.White,

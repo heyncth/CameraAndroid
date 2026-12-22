@@ -116,6 +116,14 @@ class GalleryManager internal constructor(
         _state.update { if (it.columns == snapped) it else it.copy(columns = snapped) }
     }
 
+    /** Pushes the in-flight sidecar basenames so matching tiles can show a spinner (docs §7). */
+    internal fun setPendingMotion(baseNames: Set<String>) {
+        _state.update {
+            if (it.pendingMotionBaseNames == baseNames) it
+            else it.copy(pendingMotionBaseNames = baseNames)
+        }
+    }
+
     suspend fun deleteSelected() {
         val source = source ?: return
         if (!allowDelete) return

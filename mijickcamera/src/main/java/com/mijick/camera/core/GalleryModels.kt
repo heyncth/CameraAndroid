@@ -62,6 +62,8 @@ data class GalleryState(
     val cover: GalleryMedia? = null,
     val error: GalleryError? = null,
     val columns: Int = DEFAULT_COLUMNS,
+    /** Basenames of sidecars still encoding; a matching tile shows a spinner instead of the badge. */
+    val pendingMotionBaseNames: Set<String> = emptySet(),
 ) {
     companion object {
         const val DEFAULT_COLUMNS = 3

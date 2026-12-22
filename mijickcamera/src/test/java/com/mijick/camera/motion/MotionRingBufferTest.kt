@@ -222,6 +222,31 @@ class MotionRingBufferTest {
     }
 
     @Test
+    fun `finishNow freezes the post-roll without bumping the generation`() {
+        val buffer = RollingFrameBuffer()
+        val engine = engineWith(buffer)
+        val anchor = 10_000_000_000L
+        buffer.insertFrame(frame(anchor - 200_000_000))
+        val gen = engine.beginCapture(0)!!
+        engine.onJpegArrived(gen, rawAnchorNs = anchor, nowWallNs = 1_000)
+
+        val pending = engine.finishNow(gen)
+        assertNotNull(pending)
+        assertEquals(MotionCaptureEngine.State.IDLE, engine.state)
+        assertEquals(gen, engine.generation)
+        // The concurrent poll aborts without delivering; the handoff owns the single delivery.
+        assertEquals(MotionCaptureEngine.Result.Aborted, engine.poll(gen, nowWallNs = 2_000))
+        // A second freeze has nothing left to freeze.
+        assertNull(engine.finishNow(gen))
+
+        // AWAITING_JPEG has no anchor yet: nothing to freeze (session falls back to plain photo).
+        val awaiting = engineWith()
+        val gen2 = awaiting.beginCapture(0)!!
+        assertNull(awaiting.finishNow(gen2))
+        assertEquals(MotionCaptureEngine.State.AWAITING_JPEG, awaiting.state)
+    }
+
+    @Test
     fun `audio failure degrades to video-only without losing the capture`() {
         val buffer = RollingFrameBuffer()
         val engine = engineWith(buffer)

@@ -185,7 +185,6 @@ private fun DualCamera(
     progress: Pair<Int, Int>?,
     blinkTrigger: Any?,
 ) {
-    val colors = LocalMijickColors.current
     // A capture in flight owns the shutter; every other control is hidden until it completes.
     val idle = progress == null
     val panelBusy by manager.panelBusy.collectAsStateWithLifecycle()
@@ -261,9 +260,7 @@ private fun DualCamera(
                         .aspectRatio(
                             ratio = viewfinderAspect,
                             matchHeightConstraintsFirst = !isPortrait,
-                        )
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.backgroundSecondary),
+                        ),
                 ) {
                     PreviewPanel(manager = manager, state = state)
                     CaptureBlinkOverlay(trigger = blinkTrigger, modifier = Modifier.fillMaxSize())
@@ -312,20 +309,24 @@ private fun PreviewPanel(
     state: DualUiState.Ready,
 ) {
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(8.dp),
+        modifier = Modifier.fillMaxSize(),
     ) {
         val bounds = PanelRect(0, 0, constraints.maxWidth, constraints.maxHeight)
         // A PiP tap during the wait exchanges the held frame and the live preview.
         val swapped = state.awaitingSecond && state.pipSwapped
-        val mainMirror = (if (swapped) !state.mainIsFront else state.mainIsFront) && state.mirrorSelfie
-        val pipMirror = (if (swapped) state.mainIsFront else !state.mainIsFront) && state.mirrorSelfie
+        val mainIsFrontSlot = if (swapped) !state.mainIsFront else state.mainIsFront
+        val pipIsFrontSlot = !mainIsFrontSlot
+        // PreviewView mirrors the front camera natively, like the single-camera preview. The
+        // toggle mirrors the selfie output off (raw frames), so the live surface only flips when
+        // the toggle is on. Frozen frames are raw capture bitmaps and mirror the other way.
+        val mainLiveMirror = mainIsFrontSlot && state.mirrorSelfie
+        val mainImageMirror = mainIsFrontSlot && !state.mirrorSelfie
+        val pipLiveMirror = pipIsFrontSlot && state.mirrorSelfie
+        val pipImageMirror = pipIsFrontSlot && !state.mirrorSelfie
         PreviewSurfaceView(
             attach = manager::attachMainPreviewView,
             detach = manager::detachPreviewView,
-            // Mirror follows the toggle so the preview matches the composed image (WYSIWYG).
-            mirror = mainMirror,
+            mirror = mainLiveMirror,
             modifier = Modifier.fillMaxSize(),
         )
         if (swapped) {
@@ -337,7 +338,7 @@ private fun PreviewPanel(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(if (mainMirror) Modifier.graphicsLayer(scaleX = -1f) else Modifier),
+                        .then(if (mainImageMirror) Modifier.graphicsLayer(scaleX = -1f) else Modifier),
                 )
             }
         }
@@ -349,8 +350,10 @@ private fun PreviewPanel(
             corner = state.pipCorner,
             onCornerChange = manager::setPipCorner,
             // After a swap the PiP holds the live camera; mirror follows the lens in that slot.
-            mirror = pipMirror,
+            liveMirror = pipLiveMirror,
+            imageMirror = pipImageMirror,
             frozen = if (swapped) null else state.pipPreview,
+            live = swapped,
             onSwap = if (state.awaitingSecond) manager::swapPipDuringWait else null,
         )
     }
@@ -366,12 +369,17 @@ private fun PreviewSurfaceView(
     detach: (PreviewView) -> Unit,
     modifier: Modifier = Modifier,
     mirror: Boolean = false,
+    compatible: Boolean = false,
 ) {
     val created = remember { mutableStateOf<PreviewView?>(null) }
     AndroidView(
         factory = { context ->
             PreviewView(context).apply {
-                implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+                implementationMode = if (compatible) {
+                    PreviewView.ImplementationMode.COMPATIBLE
+                } else {
+                    PreviewView.ImplementationMode.PERFORMANCE
+                }
                 scaleType = PreviewView.ScaleType.FILL_CENTER
                 created.value = this
                 attach(this)
@@ -405,8 +413,10 @@ private fun SelfiePip(
     bounds: PanelRect,
     corner: PipCorner,
     onCornerChange: (PipCorner) -> Unit,
-    mirror: Boolean,
+    liveMirror: Boolean,
+    imageMirror: Boolean,
     frozen: Bitmap? = null,
+    live: Boolean = false,
     onSwap: (() -> Unit)? = null,
 ) {
     val colors = LocalMijickColors.current
@@ -472,8 +482,12 @@ private fun SelfiePip(
         PreviewSurfaceView(
             attach = manager::attachSecondaryPreviewView,
             detach = manager::detachPreviewView,
-            mirror = mirror,
-            modifier = Modifier.fillMaxSize(),
+            mirror = liveMirror,
+            // The PiP is rounded: a SurfaceView hole ignores the Compose clip and bleeds the
+            // camera past the corners, so the small panel rides a TextureView instead. Clip
+            // again on the view itself — some builds drop the parent clip on AndroidView.
+            compatible = true,
+            modifier = Modifier.fillMaxSize().clip(shape),
         )
         if (frozen != null) {
             Image(
@@ -482,9 +496,9 @@ private fun SelfiePip(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (mirror) Modifier.graphicsLayer(scaleX = -1f) else Modifier),
+                    .then(if (imageMirror) Modifier.graphicsLayer(scaleX = -1f) else Modifier),
             )
-        } else {
+        } else if (!live) {
             SelfiePlaceholder()
         }
     }

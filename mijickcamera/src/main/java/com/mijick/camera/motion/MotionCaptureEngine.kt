@@ -102,6 +102,18 @@ class MotionCaptureEngine(
         abort()
     }
 
+    /**
+     * Lifecycle teardown (rebind/gallery/mode): freeze the post-roll with whatever frames are
+     * buffered and hand the pending encode off instead of aborting. Returns null unless a JPEG
+     * anchor already opened the post-roll window — AWAITING_JPEG keeps the plain-photo path.
+     * No generation bump: state goes IDLE so a concurrent poll returns Aborted without
+     * delivering; single delivery is guaranteed by the caller holding MotionSession.lock.
+     */
+    fun finishNow(generation: Int): MotionPending? {
+        if (state != State.COLLECTING_POST || generation != this.generation) return null
+        return finalize(generation)
+    }
+
     private fun abort() {
         state = State.IDLE
         generation++

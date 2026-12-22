@@ -103,6 +103,9 @@ class CameraManager internal constructor() : ViewModel() {
     private var lifecycleOwner: LifecycleOwner? = null
     private var provider: ProcessCameraProvider? = null
     private var preview: Preview? = null
+
+    /** Aspect the current [preview] use case was built for; flips on Photo↔Video rebinds. */
+    private var previewIsWide = false
     internal var previewView: PreviewView? = null
     internal var imageCapture: ImageCapture? = null
     internal var videoCapture: VideoCapture<Recorder>? = null
@@ -224,7 +227,7 @@ class CameraManager internal constructor() : ViewModel() {
         bindGeneration.incrementAndGet()
         detachCameraStateObserver()
         stopRecordingIfRunning()
-        motion.stopAll()
+        motion.stopAll()?.let { handoffMotionEncode(it) }
         val provider = provider ?: return
         runCatching { provider.unbindAll() }
         this.provider = null
@@ -287,8 +290,9 @@ class CameraManager internal constructor() : ViewModel() {
         val state = _attributes.value
         if (context == null) return false
 
-        // A rebind aborts any in-flight Motion Snapshot capture (docs §5).
-        motion.cancelCapture()
+        // A rebind freezes any in-flight Motion Snapshot capture for post-rebind encoding
+        // (docs §5); anything not freezable aborts to the plain-photo path.
+        motion.finishInFlight()?.let { handoffMotionEncode(it) }
 
         val motionBind = state.outputType == CameraOutputType.PHOTO && state.isMotionEnabled
         // VideoCapture binds only in Video mode: in Photo mode its 16:9 stream changes the HAL
@@ -303,9 +307,15 @@ class CameraManager internal constructor() : ViewModel() {
         provider.unbindAll()
 
         if (!retainRecording) {
-            preview = (preview ?: Preview.Builder()
-                .setResolutionSelector(ResolutionSelectors.previewResolutionSelector())
-                .build()).also {
+            // ResolutionSelector is immutable after build: rebuild the preview when Photo↔Video
+            // flips the requested aspect so Video's 16:9 stream matches the recorded frame.
+            if (preview == null || previewIsWide != videoBind) {
+                preview = Preview.Builder()
+                    .setResolutionSelector(ResolutionSelectors.previewResolutionSelector(videoBind))
+                    .build()
+                previewIsWide = videoBind
+            }
+            preview?.also {
                 it.setSurfaceProvider(previewView?.surfaceProvider)
             }
 
@@ -374,6 +384,12 @@ class CameraManager internal constructor() : ViewModel() {
             updateError(MCameraError.CANNOT_SETUP_CAMERA)
             return false
         }
+        Log.i(
+            TAG,
+            "preview bound as ${state.outputType}: " +
+                previewUseCase.resolutionInfo?.resolution +
+                (videoCapture?.resolutionInfo?.let { ", video $it" } ?: ""),
+        )
         if (motionBind) {
             val realtime = motion.timestampSourceRealtime(camera)
             motion.bindClock(camera, realtime)
@@ -382,7 +398,7 @@ class CameraManager internal constructor() : ViewModel() {
             context?.let { motion.startAudio(it) }
         } else {
             // Motion off / Video / Dual: stop audio and drop stale rolling frames + PCM.
-            motion.stopAll()
+            motion.stopAll()?.let { handoffMotionEncode(it) }
         }
         boundOrientation = state.deviceOrientation
         boundLensId = state.zoomLensId ?: defaultLensIds[state.cameraPosition]

@@ -26,6 +26,8 @@ data class CameraManagerAttributes(
     val isGridVisible: Boolean = true,
     /** Motion Snapshot capture (docs/motion_snapshot.md); Photo mode only. */
     val isMotionEnabled: Boolean = false,
+    /** Basenames of sidecars still encoding; drives the gallery-thumb spinner (docs §7). */
+    val pendingMotionBaseNames: Set<String> = emptySet(),
 
     val deviceOrientation: DeviceOrientation = PORTRAIT,
     val orientationLocked: Boolean = false,

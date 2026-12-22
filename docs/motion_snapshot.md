@@ -129,8 +129,14 @@ IDLE ──shutter──► AWAITING_JPEG ──onJpegArrived──► COLLECTIN
 - Single-flight: shutter while not `IDLE` is ignored.
 - Generation counter (same pattern as `recordingGeneration`): every abort bumps the
   generation; late results with a stale generation are discarded (temp file deleted in Phase 2).
-- Abort sources: `cancel()`, mode switch (VIDEO/DUAL), rebind (flip/zoom/orientation), JPEG
-  error, 3 s await-JPEG timeout. A JPEG arriving after abort is delivered as a plain photo.
+- Abort sources: JPEG error, 3 s await-JPEG timeout. A JPEG arriving after abort is delivered
+  as a plain photo.
+- Lifecycle teardown (rebind / gallery open / mode switch / ViewModel clear) no longer aborts:
+  `finishInFlight()` freezes the post-roll with the frames buffered so far and hands the
+  `MotionPending` to a process-level encode scope, so the truncated MP4 sidecar still lands in
+  cache. Only `AWAITING_JPEG` (no anchor yet) keeps the plain-photo fallback. The grid/thumb
+  spinner's `pendingMotionBaseNames` entry is removed when that encode settles (success or
+  failure), never by the exiting poll loop.
 
 ## 6. Callback contract
 
